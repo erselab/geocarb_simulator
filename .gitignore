@@ -46,3 +46,6 @@ venv/
 
 # Claude Code session logs (contains .credentials.json) -- never commit
 bh3_claude_output/
+
+# Proposal drafts (2026-11-19, user: keep the proposal folder out of git)
+Claude outputs/
