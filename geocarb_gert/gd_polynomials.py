@@ -27,6 +27,7 @@ FPA index order matches ``geocarb_gert.instrument.GEOCARB_BANDS``: 0=O2_A,
 from __future__ import annotations
 
 import csv
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -132,8 +133,40 @@ def xy_to_wavelength_slit(fpa: int, x, y):
     _check_fpa(fpa)
     coeffs = _coeffs()
     wavelength = _poly2d(coeffs[f"A{fpa}"], x, y)
-    s = _poly2d(coeffs[f"B{fpa}"], x, y)
+    if no_keystone():
+        # Keystone removed: every column of a row images the slit position of that row's
+        # long-wavelength reference column (the column `slit_eta_reference` defines eta on),
+        # so eta(row) at that column -- and hence the eta <-> row mapping, tiles and bins --
+        # is unchanged, while within-row slit spread (keystone) is exactly zero. Smile (the
+        # wavelength map A) is untouched. See `no_keystone`.
+        x_ref = np.full(np.shape(np.asarray(x, dtype=float) + np.asarray(y, dtype=float)), _long_wl_col(fpa))
+        s = _poly2d(coeffs[f"B{fpa}"], x_ref, y)
+    else:
+        s = _poly2d(coeffs[f"B{fpa}"], x, y)
     return wavelength, s
+
+
+#: Environment switch for the no-keystone experiment (2026-11, user: "a comparable result with no
+#: keystone"). Read at CALL time, not import time, so a driver can set it from its own CLI flag
+#: (``gd_multiband_window.py --no-keystone``) before any mapping is evaluated; forked workers
+#: inherit it. Every pixel -> (wavelength, slit) evaluation in the render, the retrieval forward
+#: model, the footprint integration and the tiling goes through `xy_to_wavelength_slit`, so truth
+#: and retrieval see the same keystone-free instrument by construction.
+NO_KEYSTONE_ENV = "GEOCARB_NO_KEYSTONE"
+
+
+def no_keystone() -> bool:
+    """True when the keystone-free mapping is active (``$GEOCARB_NO_KEYSTONE`` = 1/true/yes)."""
+    return os.environ.get(NO_KEYSTONE_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+@lru_cache(maxsize=N_FPA)
+def _long_wl_col(fpa: int) -> float:
+    """The long-wavelength end column (0 or 1023) -- the same reference column
+    `slit_eta_reference` uses. Depends on the wavelength map A only."""
+    coeffs = _coeffs()
+    lam = _poly2d(coeffs[f"A{fpa}"], np.array([0.0, N_PX - 1.0]), np.full(2, N_PX / 2 - 0.5))
+    return 0.0 if lam[0] > lam[1] else N_PX - 1.0
 
 
 @lru_cache(maxsize=N_FPA)
@@ -253,6 +286,11 @@ def wavelength_slit_to_xy(fpa: int, wavelength, s):
     x, y : ndarray, FPA pixel coordinates
     """
     _check_fpa(fpa)
+    if no_keystone():
+        raise NotImplementedError(
+            f"wavelength_slit_to_xy has no keystone-free counterpart (${NO_KEYSTONE_ENV} is set): the C/D "
+            "inverse polynomials are an independent fit that still contains keystone. Only the rectification "
+            "pipelines (gd_render.rectify) use it; the joint-block/multi-band path does not.")
     coeffs = _coeffs()
     x = _poly2d(coeffs[f"C{fpa}"], wavelength, s)
     y = _poly2d(coeffs[f"D{fpa}"], wavelength, s)
@@ -383,6 +421,8 @@ def xy_to_wavelength_slit_assumed(fpa: int, x, y, mismatch: dict):
     rectify() must stay on the real `xy_to_wavelength_slit`, or there is no
     actual mismatch to measure."""
     _check_fpa(fpa)
+    if no_keystone():
+        raise NotImplementedError(f"xy_to_wavelength_slit_assumed has no keystone-free counterpart (${NO_KEYSTONE_ENV} is set)")
     wavelength = _poly2d(mismatch[f"A{fpa}"], x, y)
     s = _poly2d(mismatch[f"B{fpa}"], x, y)
     return wavelength, s

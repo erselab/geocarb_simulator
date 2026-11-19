@@ -392,8 +392,25 @@ def main():
                          "edges -- adjacent tiles' resulting coverage is NOT checked for overlap with each other). "
                          "Use with --tile to pick the entry (by its 'tile' field, not necessarily this run's own "
                          "tile numbering); --rows still overrides rows if given alongside.")
+    ap.add_argument("--no-keystone", action="store_true",
+                    help="keystone-free instrument, truth AND retrieval: every column of a detector row images the slit "
+                         "position of that row's long-wavelength reference column (sets $GEOCARB_NO_KEYSTONE; smile/"
+                         "wavelength map unchanged; eta<->row mapping unchanged). Requires --geometry-config or --rows so "
+                         "the tiles/bins match a keystone run (the automatic tiling is keystone-driven and would "
+                         "collapse to minimum-width windows). Results carry the _nokeystone filename tag.")
     ap.add_argument("--out", default=None, help="output pickle (default under results/realistic_prior/multiband/)")
     a = ap.parse_args()
+    if a.no_keystone:
+        from geocarb_gert.gd_polynomials import NO_KEYSTONE_ENV, no_keystone
+        from geocarb_gert.multiband_geometry import band_tables
+        if band_tables.cache_info().currsize:
+            ap.error("--no-keystone: the GD mapping was already evaluated before the flag was applied")
+        os.environ[NO_KEYSTONE_ENV] = "1"
+        assert no_keystone()
+        if not (a.geometry_config or a.rows):
+            ap.error("--no-keystone requires --geometry-config (or --rows) so tiles and bins match the keystone run; "
+                     "export one with scripts/gd_export_geometry_config.py from that run's results")
+        print("NO KEYSTONE: keystone-free GD mapping in truth and retrieval", flush=True)
     fpas = [int(t) for t in a.fpas.split(",")]
     geom_bin_centers = None
     geom_rows = None
@@ -476,11 +493,12 @@ def main():
     name = f"mb_fpa{'-'.join(map(str, fpas))}_" + "_".join(f"r{f}-{rows[f][0]}-{rows[f][1]}" for f in fpas) \
         + f"_free-{'-'.join(t.split('_')[0] for t in a.free.split(','))}_{a.anchor_mode}_g{a.g_ratio if a.g_ratio is not None else 'cfg'}_etaslit" \
         + ("" if a.prior_fields == "structural" else f"_prior-{a.prior_fields}") + ("_aero" if a.aerosol else "") \
-        + ("_geomcfg" if a.geometry_config else "") + (f"_{a.aerosol_type}" if (a.aerosol and a.aerosol_type) else "") + (f"_noise{a.noise_seed}" if a.noise_seed is not None else "") + ("_hrel" if a.height_param != "absolute" else "") + ("_alog" if a.amplitude_param == "log" else "") + (f"_pert{a.perturb_aerosol_prior}" if a.perturb_aerosol_prior is not None else "") + (f"_cloud-tau{a.cloud_tau:g}-p{a.cloud_p_hpa:g}" if a.cloud_tau is not None else "") + ("_lmfast" if a.lm_fast else "")
+        + ("_geomcfg" if a.geometry_config else "") + (f"_{a.aerosol_type}" if (a.aerosol and a.aerosol_type) else "") + (f"_noise{a.noise_seed}" if a.noise_seed is not None else "") + ("_hrel" if a.height_param != "absolute" else "") + ("_alog" if a.amplitude_param == "log" else "") + (f"_pert{a.perturb_aerosol_prior}" if a.perturb_aerosol_prior is not None else "") + (f"_cloud-tau{a.cloud_tau:g}-p{a.cloud_p_hpa:g}" if a.cloud_tau is not None else "") + ("_nokeystone" if a.no_keystone else "") + ("_lmfast" if a.lm_fast else "")
     from geocarb_gert.aerosol_defaults import resolve_aerosol_type
     res["aerosol_type"] = resolve_aerosol_type() if a.aerosol else None
     res["truth_cloud"] = None if cloud is None else dict(vars(cloud))
     res["lm_fast"] = bool(a.lm_fast)
+    res["no_keystone"] = bool(a.no_keystone)
     res["height_param"], res["amplitude_param"], res["perturb_aerosol_prior"] = a.height_param, a.amplitude_param, a.perturb_aerosol_prior
     out = Path(a.out) if a.out else REPO / "results/realistic_prior/multiband" / f"{name}.pkl"
     out.parent.mkdir(parents=True, exist_ok=True)

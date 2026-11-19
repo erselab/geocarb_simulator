@@ -389,6 +389,11 @@ def _band_setup_cached(fpa: int, atm_center, absco, geo, solar, snr: float, n_lo
     )
     if resolution_tag is not None:
         key_kwargs["resolution_matched"] = resolution_tag
+    from geocarb_gert.gd_polynomials import no_keystone
+    if no_keystone():
+        # only added when ON, so every existing (keystone) cache entry keeps its key and stays servable,
+        # while a keystone-free render can never be served a keystone truth (or vice versa)
+        key_kwargs["no_keystone"] = True
     key = truth_cache.cache_key(**key_kwargs)
     cached = truth_cache.load(key, key_kwargs)          # served only on an exact metadata match
     if cached is not None:
