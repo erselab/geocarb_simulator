@@ -35,6 +35,16 @@ _KEY_COL_LO, _KEY_COL_HI = 4.0, N_PX - 5.0     # same columns `rows_crossed` use
 _CENTER_COL = 512.0                            # nominal-eta column (matches the driver's anchors)
 
 
+def geomcfg_tag(config_path) -> str:
+    """Filename tag identifying a --geometry-config: its file stem minus the 'geometry_config_' prefix
+    (geometry_config_fpa0-1-2-3_realistic_per_row_nokeystone_1row.json -> fpa0-1-2-3_realistic_per_row_nokeystone_1row).
+    Result files carry it as `_geomcfg-<tag>` (2026-11-21) so runs from different configs whose tiles happen to share
+    a row set can't overwrite each other; before, every config was tagged plain `_geomcfg`."""
+    from pathlib import Path
+    stem = Path(config_path).stem
+    return stem[len("geometry_config_"):] if stem.startswith("geometry_config_") else stem
+
+
 def _eta(fpa: int, cols, rows) -> np.ndarray:
     _, s = xy_to_wavelength_slit(fpa, np.asarray(cols, dtype=float), np.asarray(rows, dtype=float))
     return eta_of_s(fpa, s)

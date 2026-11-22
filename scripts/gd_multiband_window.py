@@ -34,6 +34,7 @@ from geocarb_gert import jacobians as jac  # noqa: E402
 from geocarb_gert.joint_state import (build_forward_state, default_pad_for_psf, gauss_newton_state,  # noqa: E402
                                        pixel_density_bin_centers, state_spec_from_scene)
 from geocarb_gert.multiband import BandRef, joint_spec_from_scene  # noqa: E402
+from geocarb_gert.multiband_geometry import geomcfg_tag  # noqa: E402
 from geocarb_gert.multiband_geometry import (build_window_tiles_multiband, band_tables,  # noqa: E402
                                               joint_anchor_eta_range, eta_to_row)
 
@@ -110,7 +111,8 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                            state_interp=None, prior_form=None, gamma=None, anchor_workers=1,
                            psf_fwhm_px=1.5, verbose=True, hook=None, aerosol=False,
                            bin_centers_override=None, noise_seed=None, truth_cloud=None, lm_fast=True, diagnostics=False,
-                           height_param="absolute", amplitude_param="linear", perturb_aerosol_prior=None):
+                           height_param="absolute", amplitude_param="linear", perturb_aerosol_prior=None,
+                           albedo_grid="anchors"):
     """Joint hi-res solve of one window.
 
     rows_by_fpa : {fpa: (row_lo, row_hi)}; the FIRST entry is the reference band (sets G).
@@ -240,6 +242,12 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
         free_set = (free_set - {"height_aerosol"}) | {"height_offset_aerosol"}
         free_eff = tuple("height_offset_aerosol" if n == "height_aerosol" else n for n in free)
     row_positions = {n: anchor_etas for n in prior_fields_resolved if n not in free_set}
+    if albedo_grid == "bins":
+        # 2026-11-21 diagnostic: retrieved albedo on the gas bin grid instead of the 4x-denser anchor grid (truth is
+        # still rendered on the anchors). Tests whether albedo's extra freedom inflates the joint-block gas sigma.
+        row_positions["albedo"] = bin_centers
+    elif albedo_grid != "anchors":
+        raise ValueError(f"albedo_grid must be 'anchors' or 'bins', got {albedo_grid!r}")
     if aerosol:     # aerosol is gas-like (broad scale): free aerosol rows ride the coarse eta bins, as in the single-band driver
         for n in ("amplitude_aerosol", "height_aerosol", "height_offset_aerosol"):
             if n in free_set:
@@ -340,6 +348,19 @@ def main():
                          "'when aerosol is not included, the RT model should default to single_scatter' -- "
                          "confirmed equivalent there, see gd_joint_block_retrieve.py's own --solver help).")
     ap.add_argument("--g-ratio", type=float, default=None, help="bins per row ratio (default: config; the production sweeps use 1)")
+    ap.add_argument("--prior-form", default=None, choices=["exponential", "tikhonov", "diagonal"],
+                    help="default: config (exponential). 'diagonal' (2026-11-20) drops ALL spatial "
+                         "correlation/smoothness coupling between bins -- Sa_inv = I/sigma**2 exactly, "
+                         "the no-correlation companion to a normal joint-block sweep")
+    ap.add_argument("--state-interp", default=None, choices=["linear", "nearest"],
+                    help="default: config (linear). 'linear' (default) blends a bin's value into every "
+                         "anchor between it and its neighbor, which couples neighboring bins in the DATA "
+                         "term (J^T Sy_inv J) regardless of --prior-form. 'nearest' (2026-11-20, paired "
+                         "with --prior-form diagonal) assigns each anchor its single closest bin's value "
+                         "only -- together these make the tile's normal equations block-diagonal across "
+                         "bins, the closest a wide-tile joint-block solve can get to reproducing the "
+                         "per-row (G=1) sweep bin-for-bin (still not exact at tile edges, or where the "
+                         "no-keystone row-widening was computed over the whole tile rather than per row)")
     ap.add_argument("--prior-fields", default="structural", choices=sorted(als.PRIOR_FIELD_SETS),
                     help="named prior set (als.PRIOR_FIELD_SETS); 'realistic' = ACOS-like climatological gases + "
                          "reanalysis-like T/p/h2o/aerosol, never exactly the truth (2026-09-21)")
@@ -371,6 +392,11 @@ def main():
                     help="aerosol layer height state: absolute [Pa] or offset below the surface (p_surface*100 - height)")
     ap.add_argument("--perturb-aerosol-prior", type=int, default=None, metavar="SEED",
                     help="draw the free aerosol rows' prior means from N(prior, Sa) with this seed (start point moves too)")
+    ap.add_argument("--albedo-grid", choices=("anchors", "bins"), default="anchors",
+                    help="positions of the retrieved albedo rows: the anchor grid (default) or the gas bin_centers "
+                         "(2026-11-21 diagnostic; truth albedo stays on the anchors)")
+    ap.add_argument("--psf-fwhm-px", type=float, default=1.5,
+                    help="along-slit spatial PSF FWHM [rows], used in BOTH truth and retrieval (default 1.5 = nominal)")
     ap.add_argument("--check-aerosol", action="store_true",
                     help="print the per-band aerosol optical properties that this command line selects, then exit "
                          "(no inputs are loaded)")
@@ -411,6 +437,11 @@ def main():
             ap.error("--no-keystone requires --geometry-config (or --rows) so tiles and bins match the keystone run; "
                      "export one with scripts/gd_export_geometry_config.py from that run's results")
         print("NO KEYSTONE: keystone-free GD mapping in truth and retrieval", flush=True)
+    if a.psf_fwhm_px != 1.5:
+        # the analytic Jacobian has no PSF argument; it reads this (see gd_render.default_spatial_psf_fwhm)
+        from geocarb_gert.gd_render import SPATIAL_PSF_ENV
+        os.environ[SPATIAL_PSF_ENV] = repr(float(a.psf_fwhm_px))
+        print(f"along-slit PSF FWHM {a.psf_fwhm_px:g} rows in truth, forward model and Jacobian", flush=True)
     fpas = [int(t) for t in a.fpas.split(",")]
     geom_bin_centers = None
     geom_rows = None
@@ -487,20 +518,30 @@ def main():
                       edge_km=a.cloud_edge_km)
     res = solve_window_multiband(rows, a.free.split(","), noise_seed=a.noise_seed, truth_cloud=cloud, lm_fast=a.lm_fast, diagnostics=a.diagnostics, g_ratio=a.g_ratio, anchor_density=a.anchor_density,
                                  anchor_mode=a.anchor_mode, solver=a.solver, anchor_workers=a.anchor_workers, prior_fields=a.prior_fields,
-                                 aerosol=a.aerosol, bin_centers_override=geom_bin_centers,
+                                 aerosol=a.aerosol, bin_centers_override=geom_bin_centers, prior_form=a.prior_form, state_interp=a.state_interp,
                                  height_param=a.height_param, amplitude_param=a.amplitude_param,
-                                 perturb_aerosol_prior=a.perturb_aerosol_prior)
+                                 perturb_aerosol_prior=a.perturb_aerosol_prior, albedo_grid=a.albedo_grid,
+                                 psf_fwhm_px=a.psf_fwhm_px)
     name = f"mb_fpa{'-'.join(map(str, fpas))}_" + "_".join(f"r{f}-{rows[f][0]}-{rows[f][1]}" for f in fpas) \
         + f"_free-{'-'.join(t.split('_')[0] for t in a.free.split(','))}_{a.anchor_mode}_g{a.g_ratio if a.g_ratio is not None else 'cfg'}_etaslit" \
         + ("" if a.prior_fields == "structural" else f"_prior-{a.prior_fields}") + ("_aero" if a.aerosol else "") \
-        + ("_geomcfg" if a.geometry_config else "") + (f"_{a.aerosol_type}" if (a.aerosol and a.aerosol_type) else "") + (f"_noise{a.noise_seed}" if a.noise_seed is not None else "") + ("_hrel" if a.height_param != "absolute" else "") + ("_alog" if a.amplitude_param == "log" else "") + (f"_pert{a.perturb_aerosol_prior}" if a.perturb_aerosol_prior is not None else "") + (f"_cloud-tau{a.cloud_tau:g}-p{a.cloud_p_hpa:g}" if a.cloud_tau is not None else "") + ("_nokeystone" if a.no_keystone else "") + ("_lmfast" if a.lm_fast else "")
+        + (f"_geomcfg-{geomcfg_tag(a.geometry_config)}" if a.geometry_config else "") + (f"_{a.aerosol_type}" if (a.aerosol and a.aerosol_type) else "") + (f"_noise{a.noise_seed}" if a.noise_seed is not None else "") + ("_hrel" if a.height_param != "absolute" else "") + ("_alog" if a.amplitude_param == "log" else "") + (f"_pert{a.perturb_aerosol_prior}" if a.perturb_aerosol_prior is not None else "") + (f"_cloud-tau{a.cloud_tau:g}-p{a.cloud_p_hpa:g}" if a.cloud_tau is not None else "") + ("_nokeystone" if a.no_keystone else "") + ("_lmfast" if a.lm_fast else "") + (f"_priorform-{a.prior_form}" if a.prior_form else "") + (f"_interp-{a.state_interp}" if a.state_interp else "") \
+        + ("_albbins" if a.albedo_grid == "bins" else "") + (f"_psf{a.psf_fwhm_px:g}" if a.psf_fwhm_px != 1.5 else "")
     from geocarb_gert.aerosol_defaults import resolve_aerosol_type
     res["aerosol_type"] = resolve_aerosol_type() if a.aerosol else None
     res["truth_cloud"] = None if cloud is None else dict(vars(cloud))
     res["lm_fast"] = bool(a.lm_fast)
     res["no_keystone"] = bool(a.no_keystone)
+    res["albedo_grid"] = a.albedo_grid
+    res["psf_fwhm_px"] = float(a.psf_fwhm_px)
+    res["geometry_config"] = str(a.geometry_config) if a.geometry_config else None
+    res["geometry_tile"] = a.tile if a.geometry_config else None
+    res["prior_form"] = a.prior_form or gjr._defaults.prior_form
+    res["state_interp"] = a.state_interp or gjr._defaults.state_interp
     res["height_param"], res["amplitude_param"], res["perturb_aerosol_prior"] = a.height_param, a.amplitude_param, a.perturb_aerosol_prior
     out = Path(a.out) if a.out else REPO / "results/realistic_prior/multiband" / f"{name}.pkl"
+    if len(out.name) > 255:
+        sys.exit(f"output filename is {len(out.name)} chars (> 255 filesystem limit): {out.name}")
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "wb") as fh:
         pickle.dump(res, fh)

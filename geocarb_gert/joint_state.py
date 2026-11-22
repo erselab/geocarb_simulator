@@ -172,7 +172,7 @@ class ParamSpec:
     corr_length: float = 0.05      # correlation length in eta ("exponential" prior only)
     free: bool = True              # False -> frozen at `prior`, contributes no elements
     kind: str = "scale"            # "scale" (multiplies prior), "absolute", or "log" (value = prior * exp(xi), 2026-09-27)
-    prior_form: str = "exponential"  # "exponential" (default) or "tikhonov"
+    prior_form: str = "exponential"  # "exponential" (default), "tikhonov", or "diagonal" (no spatial correlation)
     gamma: float = 3.0             # tikhonov: first-difference smoothness strength
     target: str = "atmosphere"     # where this row enters the forward model; see TARGETS
     state_interp: str | None = None  # this row's OWN interp1d kind override (2026-08-25);
@@ -246,7 +246,10 @@ class ParamSpec:
         return self.prior * xi if self.kind == "scale" else xi
 
     def Sa_block(self) -> np.ndarray:
-        """Prior COVARIANCE for this row alone (exponential form only)."""
+        """Prior COVARIANCE for this row alone ("exponential"/"diagonal" forms; "tikhonov" inverts
+        its precision directly and has no closed-form covariance here)."""
+        if self.prior_form == "diagonal":
+            return self.sigma ** 2 * np.eye(self.n)
         d = np.abs(self.positions[:, None] - self.positions[None, :])
         return self.sigma ** 2 * np.exp(-d / max(self.corr_length, 1e-12))
 
@@ -282,6 +285,14 @@ class ParamSpec:
         the prior form whose lack of edge-weakening produces the
         window-boundary overshoot/undershoot bias documented in
         docs/PROJECT_STATUS.md Sec.6.
+
+        ``diagonal`` (2026-11-20, user: "a companion run of joint-block, no keystone, with no
+        correlations" -- to isolate how much of the joint-block fit's accuracy comes from the
+        prior's spatial coupling vs. from the data alone/shared anchors): `Sa_inv = I/sigma**2`
+        exactly, for any n -- no off-diagonal prior term at all, not an approximation via a tiny
+        corr_length. Matches the ``tikhonov`` n==1 special case (a single bin has no neighbour to
+        couple with either way), so this is the correct comparison against the per-row (G=1) sweep
+        at every tile width, not just width 1.
         """
         n = self.n
         if self.prior_form == "tikhonov":
@@ -294,8 +305,10 @@ class ParamSpec:
             return self.gamma * (L.T @ L) + np.eye(n) / self.sigma ** 2
         if self.prior_form == "exponential":
             return np.linalg.inv(self.Sa_block())
+        if self.prior_form == "diagonal":
+            return np.eye(n) / self.sigma ** 2
         raise ValueError(f"{self.name}: unknown prior_form {self.prior_form!r} "
-                         f"(expected 'tikhonov' or 'exponential')")
+                         f"(expected 'tikhonov', 'exponential', or 'diagonal')")
 
 
 class StateSpec:

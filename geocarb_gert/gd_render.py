@@ -295,13 +295,25 @@ def image(
     return gaussian_blur_rows(A, spatial_psf_fwhm_px)
 
 
+#: Along-slit PSF FWHM [rows] used when a caller passes ``spatial_psf_fwhm_px=None`` to `predict_neighborhood` --
+#: notably the analytic Jacobian (`jacobians.apply_detector_operator`), which has no PSF argument of its own.
+#: Read at CALL time (like ``GEOCARB_NO_KEYSTONE``) so a driver's ``--psf-fwhm-px`` reaches forked Jacobian
+#: workers too; before 2026-11-21 the Jacobian was fixed at 1.5 whatever the forward model used.
+SPATIAL_PSF_ENV = "GEOCARB_SPATIAL_PSF_FWHM"
+
+
+def default_spatial_psf_fwhm() -> float:
+    v = os.environ.get(SPATIAL_PSF_ENV, "").strip()
+    return float(v) if v else 1.5
+
+
 def predict_neighborhood(
     fpa: int,
     rows: np.ndarray,
     wn_hires: np.ndarray,
     radiance: Callable[[float], np.ndarray],
     ils: ILS,
-    spatial_psf_fwhm_px: float = 1.5,
+    spatial_psf_fwhm_px: float | None = None,
     pad: int = 4,
     footprint: bool = False,
     active_fn: Callable | None = None,
@@ -392,7 +404,7 @@ def predict_neighborhood(
             S_row = np.asarray(radiance(eta_row_true), dtype=float)
         A_pad[k] = _diagonal_ils_convolve(wn_hires, S_row, nu_row, ils)
 
-    A_pad = gaussian_blur_rows(A_pad, spatial_psf_fwhm_px)
+    A_pad = gaussian_blur_rows(A_pad, default_spatial_psf_fwhm() if spatial_psf_fwhm_px is None else spatial_psf_fwhm_px)
     idx = np.searchsorted(rows_padded, rows)
     return A_pad[idx]
 
