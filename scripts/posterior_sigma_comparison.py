@@ -49,9 +49,11 @@ JB = "geometry_config_fpa0-1-2-3_realistic_nokeystone.json"
 PRW = "geometry_config_fpa0-1-2-3_realistic_per_row_nokeystone.json"
 PR1 = "geometry_config_fpa0-1-2-3_realistic_per_row_nokeystone_1row.json"
 RB = "geometry_config_fpa0-1-2-3_nokeystone_rowbins_w32.json"   # one bin per FPA0 row, uniform 32-row tiles
+RB3 = "geometry_config_fpa0-1-2-3_nokeystone_rowbins3_w33.json"  # one bin per 3 FPA0 rows (g_ratio 3), 33-row tiles
 PARTIAL = "--partial" in sys.argv   # use whichever tiles exist (e.g. while a sweep is still running)
 ARMS = {  # name: (files, per_row)
     "joint-block rowbins (noise1)": (files_for(RB, "_noise1"), False),
+    "joint-block rowbins3 (noise1)": (files_for(RB3, "_noise1"), False),
     "joint-block (noise1)": (files_for(JB, "_noise1"), False),
     "joint-block (noise0)": (files_for(JB, ""), False),
     "per-row 1row (noise1)": (files_for(PR1, "_noise1", drop_last=True), True),  # tile 508 duplicates 507 (slit end)
@@ -161,12 +163,13 @@ for name, _ in FIELDS:
         d = data[arm][name]
         z = d["err"] / d["sig"]
         lag = f"{np.median(d['lag1']):+.2f}" if d["lag1"].size else "   -"
-        print(f"{name:16s} {arm:24s} {np.median(d['sig']):10.4g} {np.sqrt(np.mean(d['err']**2)):10.4g} "
+        print(f"{name:16s} {arm:30s} {np.median(d['sig']):10.4g} {np.sqrt(np.mean(d['err']**2)):10.4g} "
               f"{np.sqrt(np.mean(z**2)):10.3g}    {np.median(d['prior_sig']):10.4g}    {lag}")
     print()
 
 # ---- figure: top = posterior sigma vs eta, bottom = err/sigma histograms (noise1 arms)
-show = [("joint-block (noise1)", "#1baf7a"), ("joint-block rowbins (noise1)", "#2c6fbb"), ("per-row 1row (noise1)", "#c0392b")]
+show = [("joint-block (noise1)", "#1baf7a"), ("joint-block rowbins (noise1)", "#2c6fbb"),
+        ("joint-block rowbins3 (noise1)", "#e08a1e"), ("per-row 1row (noise1)", "#c0392b")]
 fig, axs = plt.subplots(2, len(FIELDS), figsize=(2.4 * len(FIELDS), 6.4))
 zz = np.linspace(-5, 5, 201)
 for c, (name, lab) in enumerate(FIELDS):
@@ -189,10 +192,10 @@ for c, (name, lab) in enumerate(FIELDS):
 axs[0, 0].set_ylabel("posterior sigma (log)")
 axs[1, 0].set_ylabel("density")
 axs[0, 0].legend(fontsize=7, markerscale=2)
-fig.suptitle("No-keystone noise1: posterior sigma and error/sigma, joint-block (keystone bins / per-row bins) vs single-row per-row "
+fig.suptitle("No-keystone noise1: posterior sigma and error/sigma, joint-block (keystone bins / 1-row bins / 3-row bins) vs single-row per-row "
              "(no aerosol, realistic prior; dashed = N(0,1))", fontsize=11)
 fig.tight_layout()
-out = REPO / "plots/posterior_sigma_jointblock_rowbins_vs_perrow1row_noise1.png"
+out = REPO / "plots/posterior_sigma_jointblock_rowbins1-3_vs_perrow1row_noise1.png"
 fig.savefig(out, dpi=130, bbox_inches="tight")
 plt.close(fig)
 print("saved", out)
