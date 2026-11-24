@@ -1009,8 +1009,13 @@ def gauss_newton_state(forward, y_true, spec: StateSpec, Sy_inv_diag,
                        lm_lambda0: float = 1e-3, lm_up: float = 10.0,
                        lm_down: float = 10.0, lm_max_tries: int = 12,
                        lm_reuse_lin: bool = False, lm_gain_ratio: bool = False,
-                       diag: dict | None = None, lm_stop_pred_rel: float = 0.0):
+                       diag: dict | None = None, lm_stop_pred_rel: float = 0.0,
+                       progress: dict | None = None):
     """Regularized Gauss-Newton over whatever :class:`StateSpec` says is free.
+
+    ``progress`` (2026-11-23): pass an empty dict and it always holds the latest accepted iterate -- ``x``, ``resid``
+    (y - F(x)), ``it`` and ``objective`` -- updated at the start of every outer iteration and at exit, so a caller can
+    still save the state and residuals if the solve raises part-way (e.g. a diverging keystone per-row fit).
 
     **Diagnostics (2026-09-26).** Pass an empty ``diag`` dict to have every outer iteration and every trial step recorded
     in it (nothing else changes; zero cost when ``None``). ``diag["iterations"]`` is a list with, per iteration: wall
@@ -1228,6 +1233,8 @@ def gauss_newton_state(forward, y_true, spec: StateSpec, Sy_inv_diag,
         diag["t_initial"] = _time.time() - _t_init
     resid = y_true - y0
     J_cur = _objective(resid, x)
+    if progress is not None:
+        progress.update(x=x.copy(), resid=np.array(resid, copy=True), it=-1, objective=J_cur)
     lam = lm_lambda0
     nu = 2.0
     for it in range(max_iter):
@@ -1243,6 +1250,8 @@ def gauss_newton_state(forward, y_true, spec: StateSpec, Sy_inv_diag,
                 y0, K, K_g_dict = _lin_call(x)
             cache = None
             resid = y_true - y0
+            if progress is not None:
+                progress.update(x=x.copy(), resid=np.array(resid, copy=True), it=it, objective=J_cur)
         else:
             y0 = _fwd_call(x)
             resid = y_true - y0

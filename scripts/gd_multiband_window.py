@@ -112,7 +112,7 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                            psf_fwhm_px=1.5, verbose=True, hook=None, aerosol=False,
                            bin_centers_override=None, noise_seed=None, truth_cloud=None, lm_fast=True, diagnostics=False,
                            height_param="absolute", amplitude_param="linear", perturb_aerosol_prior=None,
-                           albedo_grid="anchors"):
+                           albedo_grid="anchors", albedo_corr_km=None):
     """Joint hi-res solve of one window.
 
     rows_by_fpa : {fpa: (row_lo, row_hi)}; the FIRST entry is the reference band (sets G).
@@ -253,7 +253,11 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
             if n in free_set:
                 row_positions[n] = bin_centers
     bands = [BandRef(f, B[f]["label"]) for f in fpas]
-    mb = joint_spec_from_scene(bin_centers, bands, free=free_eff, corr_length=None, prior_form=prior_form,
+    # 2026-11-23 (user: "The prior should not assume long correlations in space for the albedo - it varies on short
+    # scales by a lot in the real world"): albedo_corr_km overrides only albedo's prior correlation length (default
+    # input/retrieval_defaults.yml, ~30 km); every other row keeps its own default.
+    corr_override = None if albedo_corr_km is None else {"albedo": float(albedo_corr_km) / als.SLIT_HALF_KM}
+    mb = joint_spec_from_scene(bin_centers, bands, free=free_eff, corr_length=corr_override, prior_form=prior_form,
                                uniform=False, fields=prior_fields_resolved, surface_fields=surface_resolved,
                                surface_positions=anchor_etas, row_positions=row_positions,
                                prior_anchor_density=None, row_sub_bin_anomaly=None, kinds=kinds_,
@@ -307,11 +311,28 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                              n_data_by_band={f: y_true[f].size for f in fpas}))
         t0 = time.time()
         gn_diag = {}
+        progress = {}
         label = "+".join(f"FPA{f}[{rows_by_fpa[f][0]}-{rows_by_fpa[f][1]}]" for f in fpas)
-        x, S_ret, avk = gauss_newton_state(fwd, y, mb.joint, Sy_inv, label=label, verbose=verbose,
-                                           jacobian_fn=jac_joint, return_cov=True, return_avk=True,
-                                           lm_reuse_lin=lm_fast, lm_gain_ratio=lm_fast, lm_stop_pred_rel=(1e-5 if lm_fast else 0.0),
-                                           diag=gn_diag if diagnostics else None)
+        try:
+            x, S_ret, avk = gauss_newton_state(fwd, y, mb.joint, Sy_inv, label=label, verbose=verbose,
+                                               jacobian_fn=jac_joint, return_cov=True, return_avk=True,
+                                               lm_reuse_lin=lm_fast, lm_gain_ratio=lm_fast, lm_stop_pred_rel=(1e-5 if lm_fast else 0.0),
+                                               diag=gn_diag if diagnostics else None, progress=progress)
+        except Exception as exc:
+            # 2026-11-23: keep the last accepted iterate's full state + residuals so a failed tile is still analysable
+            # (main() saves this as <name>_FAILED.pkl and re-raises, so Slurm still marks the task FAILED).
+            import traceback
+            sizes_ = [y_true[f].size for f in fpas]
+            exc.partial_result = dict(
+                failed=True, error=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc(),
+                fpas=fpas, rows_by_fpa={f: tuple(rows_by_fpa[f]) for f in fpas}, G=G, bin_centers=bin_centers,
+                anchor_etas=anchor_etas, free=free, noise_seed=noise_seed, y=y,
+                resid_shape_by_band={f: tuple(y_true[f].shape) for f in fpas}, n_data_by_band=dict(zip(fpas, sizes_)),
+                last_iteration=progress.get("it"), last_objective=progress.get("objective"),
+                joint=(mb.joint.snapshot(progress["x"], resid=progress["resid"]) if "x" in progress else None),
+                x=progress.get("x"), resid=progress.get("resid"), gn_diagnostics=(gn_diag if diagnostics else None),
+                t_solve=time.time() - t0)
+            raise
         if diagnostics:
             from geocarb_gert.joint_state import format_gn_diagnostics
             print(format_gn_diagnostics(gn_diag), flush=True)
@@ -331,6 +352,7 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                 resid_rms_by_band={f: float(np.sqrt(np.mean(resid[splits[i]:splits[i + 1]] ** 2)))
                                    for i, f in enumerate(fpas)},
                 n_data_by_band=dict(zip(fpas, sizes)), n_free=int(np.asarray(x).size),
+                resid_shape_by_band={f: tuple(y_true[f].shape) for f in fpas}, y=y,
                 t_solve=time.time() - t0, eta_convention="slit_image_long_wl")
 
 
@@ -395,6 +417,9 @@ def main():
     ap.add_argument("--albedo-grid", choices=("anchors", "bins"), default="anchors",
                     help="positions of the retrieved albedo rows: the anchor grid (default) or the gas bin_centers "
                          "(2026-11-21 diagnostic; truth albedo stays on the anchors)")
+    ap.add_argument("--albedo-corr-km", type=float, default=None,
+                    help="albedo prior correlation length [km] (default: input/retrieval_defaults.yml, ~30 km). "
+                         "Real albedo decorrelates over ~1 km; results get an _albcorr<km> filename tag")
     ap.add_argument("--psf-fwhm-px", type=float, default=1.5,
                     help="along-slit spatial PSF FWHM [rows], used in BOTH truth and retrieval (default 1.5 = nominal)")
     ap.add_argument("--check-aerosol", action="store_true",
@@ -516,33 +541,48 @@ def main():
         from geocarb_gert.cloud_scene import Cloud
         cloud = Cloud(tau0=a.cloud_tau, p_centre_hpa=a.cloud_p_hpa, x0_km=a.cloud_x0_km, plateau_km=a.cloud_plateau_km,
                       edge_km=a.cloud_edge_km)
-    res = solve_window_multiband(rows, a.free.split(","), noise_seed=a.noise_seed, truth_cloud=cloud, lm_fast=a.lm_fast, diagnostics=a.diagnostics, g_ratio=a.g_ratio, anchor_density=a.anchor_density,
-                                 anchor_mode=a.anchor_mode, solver=a.solver, anchor_workers=a.anchor_workers, prior_fields=a.prior_fields,
-                                 aerosol=a.aerosol, bin_centers_override=geom_bin_centers, prior_form=a.prior_form, state_interp=a.state_interp,
-                                 height_param=a.height_param, amplitude_param=a.amplitude_param,
-                                 perturb_aerosol_prior=a.perturb_aerosol_prior, albedo_grid=a.albedo_grid,
-                                 psf_fwhm_px=a.psf_fwhm_px)
     name = f"mb_fpa{'-'.join(map(str, fpas))}_" + "_".join(f"r{f}-{rows[f][0]}-{rows[f][1]}" for f in fpas) \
         + f"_free-{'-'.join(t.split('_')[0] for t in a.free.split(','))}_{a.anchor_mode}_g{a.g_ratio if a.g_ratio is not None else 'cfg'}_etaslit" \
         + ("" if a.prior_fields == "structural" else f"_prior-{a.prior_fields}") + ("_aero" if a.aerosol else "") \
         + (f"_geomcfg-{geomcfg_tag(a.geometry_config)}" if a.geometry_config else "") + (f"_{a.aerosol_type}" if (a.aerosol and a.aerosol_type) else "") + (f"_noise{a.noise_seed}" if a.noise_seed is not None else "") + ("_hrel" if a.height_param != "absolute" else "") + ("_alog" if a.amplitude_param == "log" else "") + (f"_pert{a.perturb_aerosol_prior}" if a.perturb_aerosol_prior is not None else "") + (f"_cloud-tau{a.cloud_tau:g}-p{a.cloud_p_hpa:g}" if a.cloud_tau is not None else "") + ("_nokeystone" if a.no_keystone else "") + ("_lmfast" if a.lm_fast else "") + (f"_priorform-{a.prior_form}" if a.prior_form else "") + (f"_interp-{a.state_interp}" if a.state_interp else "") \
-        + ("_albbins" if a.albedo_grid == "bins" else "") + (f"_psf{a.psf_fwhm_px:g}" if a.psf_fwhm_px != 1.5 else "")
-    from geocarb_gert.aerosol_defaults import resolve_aerosol_type
-    res["aerosol_type"] = resolve_aerosol_type() if a.aerosol else None
-    res["truth_cloud"] = None if cloud is None else dict(vars(cloud))
-    res["lm_fast"] = bool(a.lm_fast)
-    res["no_keystone"] = bool(a.no_keystone)
-    res["albedo_grid"] = a.albedo_grid
-    res["psf_fwhm_px"] = float(a.psf_fwhm_px)
-    res["geometry_config"] = str(a.geometry_config) if a.geometry_config else None
-    res["geometry_tile"] = a.tile if a.geometry_config else None
-    res["prior_form"] = a.prior_form or gjr._defaults.prior_form
-    res["state_interp"] = a.state_interp or gjr._defaults.state_interp
-    res["height_param"], res["amplitude_param"], res["perturb_aerosol_prior"] = a.height_param, a.amplitude_param, a.perturb_aerosol_prior
+        + ("_albbins" if a.albedo_grid == "bins" else "") + (f"_psf{a.psf_fwhm_px:g}" if a.psf_fwhm_px != 1.5 else "") \
+        + (f"_albcorr{a.albedo_corr_km:g}" if a.albedo_corr_km is not None else "")
+    def add_run_metadata(res):
+        from geocarb_gert.aerosol_defaults import resolve_aerosol_type
+        res["aerosol_type"] = resolve_aerosol_type() if a.aerosol else None
+        res["truth_cloud"] = None if cloud is None else dict(vars(cloud))
+        res["lm_fast"] = bool(a.lm_fast)
+        res["no_keystone"] = bool(a.no_keystone)
+        res["albedo_grid"] = a.albedo_grid
+        res["psf_fwhm_px"] = float(a.psf_fwhm_px)
+        res["albedo_corr_km"] = a.albedo_corr_km
+        res["geometry_config"] = str(a.geometry_config) if a.geometry_config else None
+        res["geometry_tile"] = a.tile if a.geometry_config else None
+        res["prior_form"] = a.prior_form or gjr._defaults.prior_form
+        res["state_interp"] = a.state_interp or gjr._defaults.state_interp
+        res["height_param"], res["amplitude_param"], res["perturb_aerosol_prior"] = a.height_param, a.amplitude_param, a.perturb_aerosol_prior
     out = Path(a.out) if a.out else REPO / "results/realistic_prior/multiband" / f"{name}.pkl"
-    if len(out.name) > 255:
+    if len(out.name) + len("_FAILED") > 255:
         sys.exit(f"output filename is {len(out.name)} chars (> 255 filesystem limit): {out.name}")
     out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        res = solve_window_multiband(rows, a.free.split(","), noise_seed=a.noise_seed, truth_cloud=cloud, lm_fast=a.lm_fast, diagnostics=a.diagnostics, g_ratio=a.g_ratio, anchor_density=a.anchor_density,
+                                     anchor_mode=a.anchor_mode, solver=a.solver, anchor_workers=a.anchor_workers, prior_fields=a.prior_fields,
+                                     aerosol=a.aerosol, bin_centers_override=geom_bin_centers, prior_form=a.prior_form, state_interp=a.state_interp,
+                                     height_param=a.height_param, amplitude_param=a.amplitude_param,
+                                     perturb_aerosol_prior=a.perturb_aerosol_prior, albedo_grid=a.albedo_grid,
+                                     psf_fwhm_px=a.psf_fwhm_px, albedo_corr_km=a.albedo_corr_km)
+    except Exception as exc:
+        part = getattr(exc, "partial_result", None)
+        if part is not None:
+            add_run_metadata(part)
+            fail_out = out.with_name(out.stem + "_FAILED.pkl")
+            with open(fail_out, "wb") as fh:
+                pickle.dump(part, fh)
+            print(f"solve FAILED ({part['error'][:200]}); last iterate {part['last_iteration']} state + residuals "
+                  f"saved to {fail_out}", flush=True)
+        raise
+    add_run_metadata(res)
     with open(out, "wb") as fh:
         pickle.dump(res, fh)
     print(f"resid_rms {res['resid_rms']:.3e} (by band {res['resid_rms_by_band']}), n_free {res['n_free']}, "

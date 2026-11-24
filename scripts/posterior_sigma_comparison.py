@@ -31,17 +31,17 @@ from geocarb_gert import along_slit_scene as als  # noqa: E402
 from geocarb_gert.multiband_geometry import geomcfg_tag  # noqa: E402
 
 DIR = REPO / "results/realistic_prior/multiband"
-TAIL = "_free-co2-ch4-co-p-h2o-t-albedo_cover_g1.0_etaslit_prior-realistic_geomcfg-{tag}{noise}_nokeystone_lmfast.pkl"
+TAIL = "_free-co2-ch4-co-p-h2o-t-albedo_cover_g1.0_etaslit_prior-realistic_geomcfg-{tag}{noise}_nokeystone_lmfast{suffix}.pkl"
 
 
-def files_for(cfg, noise, drop_last=False):
+def files_for(cfg, noise, drop_last=False, suffix=""):
     tiles = json.load(open(REPO / cfg))["tiles"]
     if drop_last:
         tiles = tiles[:-1]
     out = []
     for t in tiles:
         rr = "_".join(f"r{f}-{lo}-{hi}" for f, (lo, hi) in sorted(t["rows_by_fpa"].items(), key=lambda kv: int(kv[0])))
-        out.append(DIR / ("mb_fpa0-1-2-3_" + rr + TAIL.format(tag=geomcfg_tag(cfg), noise=noise)))
+        out.append(DIR / ("mb_fpa0-1-2-3_" + rr + TAIL.format(tag=geomcfg_tag(cfg), noise=noise, suffix=suffix)))
     return out
 
 
@@ -54,10 +54,16 @@ PARTIAL = "--partial" in sys.argv   # use whichever tiles exist (e.g. while a sw
 ARMS = {  # name: (files, per_row)
     "joint-block rowbins (noise1)": (files_for(RB, "_noise1"), False),
     "joint-block rowbins3 (noise1)": (files_for(RB3, "_noise1"), False),
+    "jb rowbins3 albL1km (noise1)": (files_for(RB3, "_noise1", suffix="_albcorr1"), False),
     "joint-block (noise1)": (files_for(JB, "_noise1"), False),
     "joint-block (noise0)": (files_for(JB, ""), False),
     "per-row 1row (noise1)": (files_for(PR1, "_noise1", drop_last=True), True),  # tile 508 duplicates 507 (slit end)
     "per-row wide (noise1)": (files_for(PRW, "_noise1"), True),
+    # matched 1 km albedo-correlation reruns (2026-11-24): keystone joint-block g_ratio 3 (driver's own tiling),
+    # no-keystone single-row per-row, keystone single-row per-row
+    "KS jb g3 albL1km (noise1)": (sorted(DIR.glob("*g3.0_etaslit_prior-realistic_noise1_lmfast_albcorr1.pkl")), False),
+    "per-row 1row albL1km (noise1)": (files_for(PR1, "_noise1", drop_last=True, suffix="_albcorr1"), True),
+    "KS per-row albL1km (noise1)": (sorted(DIR.glob("*geomcfg-fpa0-1-2-3_realistic_per_row_noise1_lmfast_albcorr1.pkl")), True),
 }
 FIELDS = [("co2_ppm", "CO2 [ppm]"), ("ch4_ppb", "CH4 [ppb]"), ("co_ppb", "CO [ppb]"), ("p_surface_hpa", "p [hPa]"),
           ("h2o_surface_vmr", "h2o [vmr]"), ("t_offset_k", "T [K]"), ("albedo_O2_A", "albedo O2_A"),
@@ -169,7 +175,8 @@ for name, _ in FIELDS:
 
 # ---- figure: top = posterior sigma vs eta, bottom = err/sigma histograms (noise1 arms)
 show = [("joint-block (noise1)", "#1baf7a"), ("joint-block rowbins (noise1)", "#2c6fbb"),
-        ("joint-block rowbins3 (noise1)", "#e08a1e"), ("per-row 1row (noise1)", "#c0392b")]
+        ("joint-block rowbins3 (noise1)", "#e08a1e"),
+        ("jb rowbins3 albL1km (noise1)", "#7b3fa0"), ("per-row 1row (noise1)", "#c0392b")]
 fig, axs = plt.subplots(2, len(FIELDS), figsize=(2.4 * len(FIELDS), 6.4))
 zz = np.linspace(-5, 5, 201)
 for c, (name, lab) in enumerate(FIELDS):
@@ -195,7 +202,7 @@ axs[0, 0].legend(fontsize=7, markerscale=2)
 fig.suptitle("No-keystone noise1: posterior sigma and error/sigma, joint-block (keystone bins / 1-row bins / 3-row bins) vs single-row per-row "
              "(no aerosol, realistic prior; dashed = N(0,1))", fontsize=11)
 fig.tight_layout()
-out = REPO / "plots/posterior_sigma_jointblock_rowbins1-3_vs_perrow1row_noise1.png"
+out = REPO / "plots/posterior_sigma_jointblock_rowbins1-3_albL1km_vs_perrow1row_noise1.png"
 fig.savefig(out, dpi=130, bbox_inches="tight")
 plt.close(fig)
 print("saved", out)
