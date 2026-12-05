@@ -197,5 +197,4 @@ Runs used here: experiments 1–2 job 2653338, experiment 3 job 2657175.
 
 - Experiment 3 follow-up: retrieve the scattered-light amplitude directly instead of using the ZLO as
   its proxy, and see whether the leftover bias goes.
-- Rectify-then-retrieve (approach D) with the terms free.
 - An ILS asymmetry term, if inhomogeneous illumination calls for one.
