@@ -49,3 +49,8 @@ bh3_claude_output/
 
 # Proposal drafts (2026-11-19, user: keep the proposal folder out of git)
 Claude outputs/
+
+# Parameters and figures derived from controlled (CUI/EAR) or proprietary test data -- never commit
+# (2026-11-25, stray-light kernel from the EPT stray-light analysis)
+/input/private/
+/plots/private/
