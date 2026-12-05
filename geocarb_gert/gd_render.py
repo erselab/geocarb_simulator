@@ -190,6 +190,82 @@ def _diagonal_ils_convolve_dnu(wn_hires: np.ndarray, S_row: np.ndarray,
     return out
 
 
+def _diagonal_ils_convolve_dsig(wn_hires: np.ndarray, S_row: np.ndarray,
+                                nu_row: np.ndarray, ils: ILS) -> np.ndarray:
+    """``d/d(sigma)`` of :func:`_diagonal_ils_convolve`, per output column (2026-11-24, ILS width row).
+
+    With ``G_i = exp(-d_i^2 / 2 sigma^2)``, ``dG_i/d(sigma) = G_i d_i^2 / sigma^3``, so
+
+        d(out)/d(sigma) = [sum_i G_i d_i^2 S_i / sum_i G_i - out * sum_i G_i d_i^2 / sum_i G_i] / sigma^3
+
+    Same stated approximation as :func:`_diagonal_ils_convolve_dnu`: the truncation boundary
+    ``|d| <= ils_half_width * sigma`` also moves with sigma and is not differentiated (the kernel is,
+    the mask is not; the neglected term is the kernel's ~1e-4-of-peak value at the cutoff). A width
+    SCALE ``s`` (sigma = s * sigma0) then has ``d(out)/ds = sigma0 * d(out)/d(sigma)``.
+    """
+    sig = ils.sigma
+    half = ils.ils_half_width * sig
+    spacing = wn_hires[1] - wn_hires[0]
+    half_idx = max(1, int(np.ceil(half / spacing)) + 1)
+    n_hires = len(wn_hires)
+    wn0 = wn_hires[0]
+
+    out = np.empty(len(nu_row))
+    for j, wn_c in enumerate(nu_row):
+        idx_c = int(round((wn_c - wn0) / spacing))
+        lo = max(0, idx_c - half_idx)
+        hi = min(n_hires, idx_c + half_idx + 1)
+        delta = wn_hires[lo:hi] - wn_c
+        mask = np.abs(delta) <= half
+        d2 = delta[mask] ** 2
+        G = np.exp(-0.5 * d2 / sig ** 2)
+        Gsum = G.sum()
+        if Gsum <= 0:
+            out[j] = 0.0
+            continue
+        S = S_row[j, lo:hi][mask]
+        mean_S = (G * S).sum() / Gsum
+        out[j] = ((G * d2 * S).sum() / Gsum - mean_S * (G * d2).sum() / Gsum) / sig ** 3
+    return out
+
+
+# -- instrument-calibration state (2026-11-24): dispersion, ILS width, zero-level offset ----------------
+#: Normalised column coordinate the dispersion polynomial is written in: u = -1 at column 0, +1 at
+#: column N_PX-1 -- a fixed DETECTOR coordinate (not wavenumber), so the same coefficient means the
+#: same thing in every row and for either dispersion direction.
+def dispersion_unit_coord() -> np.ndarray:
+    c = (N_PX - 1) / 2.0
+    return (np.arange(N_PX, dtype=float) - c) / c
+
+
+def instrument_nominal() -> dict:
+    """The perfectly calibrated instrument: no dispersion shift, nominal ILS width, no zero offset."""
+    return dict(disp=(), ils_scale=1.0, zlo=0.0)
+
+
+def dispersion_shift(disp) -> np.ndarray | None:
+    """Per-column wavenumber shift [cm-1] ``sum_k a_k u^k`` for dispersion coefficients ``disp``
+    (``a_0`` rigid shift, ``a_1`` stretch, ``a_2`` quadratic ...), or None when all are zero."""
+    disp = np.atleast_1d(np.asarray(disp if disp is not None else (), dtype=float))
+    if disp.size == 0 or not np.any(disp):
+        return None
+    u = dispersion_unit_coord()
+    return sum(a * u ** k for k, a in enumerate(disp))
+
+
+def scaled_ils(ils: ILS, scale: float) -> ILS:
+    """`ils` with its width multiplied by `scale` (Gaussian ILS only -- the GeoCarb instrument model)."""
+    if scale == 1.0:
+        return ils
+    if ils.type != "gaussian":
+        raise NotImplementedError(f"ILS width scale is implemented for the Gaussian ILS only, not {ils.type!r}")
+    return ILS(type="gaussian", fwhm=float(ils.fwhm) * float(scale), ils_half_width=ils.ils_half_width)
+
+
+_CONVOLVE_BY_MODE = {"value": _diagonal_ils_convolve, "dnu": _diagonal_ils_convolve_dnu,
+                     "dsig": _diagonal_ils_convolve_dsig}
+
+
 # -- globals populated in image() before the Pool is forked, so every worker
 # -- inherits them (including the arbitrary `radiance` closure, which isn't
 # -- generally picklable) via copy-on-write instead of needing IPC transfer --
@@ -317,6 +393,8 @@ def predict_neighborhood(
     pad: int = 4,
     footprint: bool = False,
     active_fn: Callable | None = None,
+    instrument: dict | None = None,
+    mode: str = "value",
 ) -> np.ndarray:
     """:func:`image`'s own per-row loop, restricted to a small row window --
     the forward operator for the joint multi-atmosphere block
@@ -365,10 +443,27 @@ def predict_neighborhood(
         scene field is nonzero only near one anchor (each column's operator otherwise costs a
         full window render).
 
+    instrument : dict, optional
+        Instrument-calibration state (2026-11-24): ``disp`` -- dispersion polynomial coefficients
+        [cm-1] in :func:`dispersion_unit_coord`, added to every pixel's own wavenumber (every row of
+        the band shares it); ``ils_scale`` -- ILS width multiplier. ``None`` (default) is the nominal
+        instrument, byte-identical to before this existed. A zero-level offset is additive AFTER this
+        operator and is applied by the caller.
+    mode : str
+        ``"value"`` (default) the image itself; ``"dnu"`` its derivative w.r.t. every pixel's own ILS
+        centre (the dispersion Jacobian, per unit shift -- a coefficient a_k's column is this times
+        u^k); ``"dsig"`` its derivative w.r.t. the ILS sigma (times sigma0 for the width scale). All
+        three go through the same footprint integration and PSF blur, which are linear and act along
+        rows only, so they commute with the per-column u^k weighting.
+
     Returns
     -------
     ndarray, shape (len(rows), 1024)
     """
+    instrument = instrument or {}
+    shift = dispersion_shift(instrument.get("disp"))
+    ils = scaled_ils(ils, float(instrument.get("ils_scale", 1.0)))
+    convolve = _CONVOLVE_BY_MODE[mode]
     rows = np.asarray(rows, dtype=int)
     row_lo, row_hi = int(rows.min()) - pad, int(rows.max()) + pad
     rows_padded = np.arange(max(0, row_lo), min(N_PX, row_hi + 1))
@@ -389,20 +484,24 @@ def predict_neighborhood(
             # separate from the along-slit footprint being integrated)
             lam_row, _ = xy_to_wavelength_slit(fpa, cols, np.full(N_PX, float(i)))
             nu_row = 1.0e4 / lam_row
+            if shift is not None:
+                nu_row = nu_row + shift
             if active_fn is not None:
                 m = active_fn(eta_row_lo, eta_row_hi)
                 if not m.any():
                     continue                     # exactly zero row (A_pad was zero-initialised)
                 S_sub = np.asarray(radiance(eta_row_lo[m], eta_row_hi[m]), dtype=float)
-                A_pad[k, m] = _diagonal_ils_convolve(wn_hires, S_sub, nu_row[m], ils)
+                A_pad[k, m] = convolve(wn_hires, S_sub, nu_row[m], ils)
                 continue
             S_row = np.asarray(radiance(eta_row_lo, eta_row_hi), dtype=float)
         else:
             lam_row, s_row = xy_to_wavelength_slit(fpa, cols, np.full(N_PX, float(i)))
             nu_row = 1.0e4 / lam_row
+            if shift is not None:
+                nu_row = nu_row + shift
             eta_row_true = eta_of_s(fpa, s_row)
             S_row = np.asarray(radiance(eta_row_true), dtype=float)
-        A_pad[k] = _diagonal_ils_convolve(wn_hires, S_row, nu_row, ils)
+        A_pad[k] = convolve(wn_hires, S_row, nu_row, ils)
 
     A_pad = gaussian_blur_rows(A_pad, default_spatial_psf_fwhm() if spatial_psf_fwhm_px is None else spatial_psf_fwhm_px)
     idx = np.searchsorted(rows_padded, rows)

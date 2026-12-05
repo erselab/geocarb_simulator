@@ -62,29 +62,51 @@ class MultiBandState:
         missing = [r for r in rows if r not in names]
         if missing:
             raise ValueError(f"joint state has no albedo row(s) {missing}; rows are {names}")
-        self._other_rows = {b.row: {o.row for o in self.bands if o is not b} for b in self.bands}
+        # per-band rows: band b's joint name -> the name its single-band VIEW uses. The albedo row always;
+        # plus any `instrument` rows named <base>_<label> (2026-11-24: dispersion / ILS width / zero offset,
+        # geocarb_gert.instrument_state), which every band carries separately, like albedo.
+        from .instrument_state import is_instrument_base
+        self._band_rows = []
+        for b in self.bands:
+            m = {b.row: SINGLE_BAND_ALBEDO_ROW}
+            for p in joint.params:
+                suffix = f"_{b.label}"
+                if p.target == "instrument" and p.name.endswith(suffix) and is_instrument_base(p.name[:-len(suffix)]):
+                    m[p.name] = p.name[:-len(suffix)]
+            self._band_rows.append(m)
+        owned = [n for m in self._band_rows for n in m]
+        if len(set(owned)) != len(owned):
+            raise ValueError(f"a per-band row is claimed by more than one band: {owned}")
+        stray = [p.name for p in joint.params if p.target == "instrument" and p.name not in owned]
+        if stray:
+            raise ValueError(f"instrument rows {stray} belong to no band (expected <base>_<band label>)")
+        self._other_rows = {i: set(owned) - set(m) for i, m in enumerate(self._band_rows)}
 
     # -- views ------------------------------------------------------------
     def view(self, b: int) -> StateSpec:
         """Band `b`'s single-band-shaped :class:`StateSpec`: every joint row
-        except the OTHER bands' albedo rows, with band b's albedo row renamed
-        ``"albedo"``. Shared rows are the SAME objects as the joint spec's."""
-        band = self.bands[b]
-        skip = self._other_rows[band.row]
+        except the OTHER bands' per-band rows, with band b's albedo row renamed
+        ``"albedo"`` and its instrument rows renamed to their base names (``disp_a0``,
+        ``ils_scale``, ``zlo``). Shared rows are the SAME objects as the joint spec's."""
+        skip = self._other_rows[b]
+        own = self._band_rows[b]
         params = []
         for p in self.joint.params:
             if p.name in skip:
                 continue
-            if p.name == band.row:
+            if p.name in own:
                 q = copy.copy(p)
-                q.name = SINGLE_BAND_ALBEDO_ROW
+                q.name = own[p.name]
                 params.append(q)
             else:
                 params.append(p)
         return StateSpec(params)
 
     def _joint_name(self, b: int, view_name: str) -> str:
-        return self.bands[b].row if view_name == SINGLE_BAND_ALBEDO_ROW else view_name
+        for jname, vname in self._band_rows[b].items():
+            if vname == view_name:
+                return jname
+        return view_name
 
     def index_map(self, b: int) -> np.ndarray:
         """Indices into the JOINT packed vector of band b's packed (free-only)

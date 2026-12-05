@@ -1010,9 +1010,11 @@ class SparseField:
         return out
 
 
-def apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, field, ils, pad):
+def apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, field, ils, pad, instrument=None, mode="value"):
     """``L(field)`` raveled: the footprint-averaged, ILS-convolved, PSF-blurred detector image of a
-    per-anchor hi-res `field`, skipping exactly-zero pixels when `SPARSE_L` (bit-identical result)."""
+    per-anchor hi-res `field`, skipping exactly-zero pixels when `SPARSE_L` (bit-identical result).
+    `instrument`/`mode`: see `gd_render.predict_neighborhood` (2026-11-24) -- the operator is evaluated
+    at the CURRENT instrument state, so every Jacobian column matches the forward model it linearizes."""
     active = None
     if isinstance(field, SparseField):
         sparse_nz = np.zeros(field.n_scene, dtype=bool)
@@ -1028,7 +1030,7 @@ def apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, field, ils, pad
             active = footprint_active_fn(scene_etas, nz)
     return gd_render.predict_neighborhood(
         fpa, rows_win, wn_hires, footprint_average_scene(scene_etas, field), ils, pad=pad,
-        footprint=True, active_fn=active).ravel()
+        footprint=True, active_fn=active, instrument=instrument, mode=mode).ravel()
 
 _LINEARIZE_POOLS_CREATED = 0   # per-process count of LinearizePool shared buffers; see run_L's naming
 
@@ -1058,7 +1060,7 @@ def _L_worker(idx):
     G = _LINEARIZE_L_G
     dest, field = G["jobs"][idx]
     col = apply_detector_operator(G["fpa"], G["rows_win"], G["wn_hires"], G["scene_etas"], field,
-                                  G["ils"], G["pad"])
+                                  G["ils"], G["pad"], instrument=G.get("instrument"))
     return dest, col
 
 
@@ -1158,7 +1160,7 @@ class LinearizePool:
         _check_anchor_spectra_shapes(S, context="persistent LinearizePool")
         return S, dS
 
-    def run_L(self, jobs, *, fpa, rows_win, wn_hires, scene_etas, ils, pad):
+    def run_L(self, jobs, *, fpa, rows_win, wn_hires, scene_etas, ils, pad, instrument=None):
         """`None` return tells the caller to fall back (same contract as
         `run_anchor`).
 
@@ -1272,7 +1274,9 @@ class LinearizePool:
             jobs[i] = None   # drop this field the instant it's copied in,
                               # rather than holding the whole batch AND the
                               # shared buffer resident at once
-        cols = _map_with_timeout(self._L_pool, _L_worker_shm, range(n), chunksize=1,
+        # 2026-11-24: the instrument state (dispersion / ILS width) changes between iterations but the
+        # workers were forked once, so it travels with every task (a few floats) instead of the global.
+        cols = _map_with_timeout(self._L_pool, _L_worker_shm, [(i, instrument) for i in range(n)], chunksize=1,
                                  label="LinearizePool.run_L")
         return list(zip(dest_list, cols))
 
@@ -1346,7 +1350,7 @@ def _anchor_spectra_one_persistent(arg):
 _L_WORKER_SHM_CACHE: dict = {}
 
 
-def _L_worker_shm(idx):
+def _L_worker_shm(arg):
     """`LinearizePool.run_L`'s worker. Attaches to the shared field buffer
     by name ONCE per worker PROCESS (cached across every task this
     long-lived worker ever handles, not just this call) -- see
@@ -1355,6 +1359,7 @@ def _L_worker_shm(idx):
     from . import gd_render
     from .focalplane import footprint_average_scene
     from multiprocessing import shared_memory
+    idx, instrument = arg if isinstance(arg, tuple) else (arg, None)
     G = _LINEARIZE_L_G
     name = G["shm_name"]
     shm = _L_WORKER_SHM_CACHE.get(name)
@@ -1369,12 +1374,13 @@ def _L_worker_shm(idx):
         off = int(sp["offsets"][idx])
         field = SparseField(sp["idxs"][idx], fields[off:off + len(sp["idxs"][idx])], sp["n_scene"])
     return apply_detector_operator(G["fpa"], G["rows_win"], G["wn_hires"], G["scene_etas"], field,
-                                   G["ils"], G["pad"])
+                                   G["ils"], G["pad"], instrument=instrument)
 
 
 def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
               wn_hires, ils, x, pad: int = 4, state_interp: str = "linear",
-              n_workers: int = 1, pool: "LinearizePool | None" = None):
+              n_workers: int = 1, pool: "LinearizePool | None" = None,
+              instrument_ref: dict | None = None, fixed_instrument: dict | None = None):
     """``(y, K, K_g)`` -- the predicted sub-image, its analytic Jacobian,
     and (only for rows with `sub_bin_anomaly.g_cov` set) the sensitivity
     of each anchor value to that row's `g` values.
@@ -1410,11 +1416,15 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
     order = np.argsort(scene_etas)
     scene_etas = scene_etas[order]
 
-    free = spec.free_params
+    from .instrument_state import DISP_RE, ILS_SCALE, ZLO, instrument_from_spec
+    inst_free = [p for p in spec.free_params if p.target == "instrument"]
+    free = [p for p in spec.free_params if p.target != "instrument"]
     supported = (set(GAS_ROW_MOLECULE) | set(SURFACE_ROW_JACOBIAN)
                 | {"p_surface_hpa", "t_offset_k", "height_aerosol", "height_offset_aerosol",
                    "amplitude_aerosol", "thickness_aerosol"})
     unsupported = [p.name for p in free if p.name not in supported]
+    unsupported += [p.name for p in inst_free
+                    if not (DISP_RE.match(p.name) or p.name in (ILS_SCALE, ZLO))]
     if unsupported:
         raise NotImplementedError(
             f"analytic Jacobian not implemented for {unsupported}. Implemented: "
@@ -1432,6 +1442,10 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
     surf_at_anchor = [{n: float(vals[n][g]) for n in surf_names}
                       for g in range(scene_etas.size)]
     rows_needed = [p.name for p in free]
+    # instrument state (2026-11-24): dispersion / ILS width act inside the detector operator, the zero
+    # offset after it. Every column below is evaluated at this same state, as the forward model is.
+    inst = instrument_from_spec(spec, x, fixed_instrument)
+    zlo_ref = float((instrument_ref or {}).get("zlo_ref", np.nan))
     S, dS = anchor_spectra_and_derivs(spectrum_jac, params_at_anchor, rows_needed,
                                       surf_at_anchor, n_workers=n_workers, pool=pool)
 
@@ -1455,9 +1469,11 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
         rms_resid=0.045 here -- a pure Jacobian-vs-forward-model
         inconsistency, not a real residual.
         """
-        return apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, field, ils, pad)
+        return apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, field, ils, pad, instrument=inst)
 
     y = L(S)
+    if inst["zlo"] != 0.0:
+        y = y + inst["zlo"] * zlo_ref
     K = np.empty((y.size, spec.n_free))
     slices = spec.slices()
     K_g = {}   # row name -> (y.size, n_g_positions); empty unless a row declares
@@ -1507,7 +1523,7 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
     results = None
     if pool is not None and n_workers_eff > 1:
         results = pool.run_L(jobs, fpa=fpa, rows_win=rows_win, wn_hires=wn_hires,
-                             scene_etas=scene_etas, ils=ils, pad=pad)
+                             scene_etas=scene_etas, ils=ils, pad=pad, instrument=inst)
     if results is None:
         if n_workers_eff <= 1 or len(jobs) < 4:
             results = [(dest, L(field)) for dest, field in jobs]
@@ -1517,7 +1533,7 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
             # _L_worker's docstring. Workers pick up their own job by index
             # via copy-on-write instead of having it pickled to them.
             _LINEARIZE_L_G.update(dict(fpa=fpa, rows_win=rows_win, wn_hires=wn_hires,
-                                       scene_etas=scene_etas, ils=ils, pad=pad, jobs=jobs))
+                                       scene_etas=scene_etas, ils=ils, pad=pad, jobs=jobs, instrument=inst))
             ctx = mp.get_context("fork")
             with ctx.Pool(min(n_workers_eff, len(jobs))) as one_shot_pool:
                 results = _map_with_timeout(one_shot_pool, _L_worker, range(len(jobs)), chunksize=1,
@@ -1531,4 +1547,30 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
             kg_stacks[dest[1]][dest[2]] = col
     for name, cols in kg_stacks.items():
         K_g[name] = np.stack(cols, axis=1)
+
+    # ---- instrument columns (2026-11-24): one extra detector-operator pass per derivative kind -------------
+    # dispersion a_k: d(pixel)/d(its own ILS centre) times u^k (u = normalised column; the footprint average and
+    # the row-wise PSF blur are linear and act along rows only, so the per-column weight commutes with them);
+    # ILS width scale: d/d(sigma) times sigma0; zero offset: the band's reference signal level, on every pixel.
+    if inst_free:
+        n_rows = len(np.asarray(rows_win))
+        u = gd_render.dispersion_unit_coord()
+        need = {p.name for p in inst_free}
+        D = (apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, S, ils, pad, instrument=inst, mode="dnu")
+             .reshape(n_rows, gd_render.N_PX) if any(DISP_RE.match(n) for n in need) else None)
+        if ILS_SCALE in need:
+            Dsig = apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, S, ils, pad,
+                                           instrument=inst, mode="dsig")
+            sigma0 = gd_render.scaled_ils(ils, 1.0).sigma
+        for p in inst_free:
+            col_idx = slices[p.name].start
+            m = DISP_RE.match(p.name)
+            if m:
+                K[:, col_idx] = (D * u[None, :] ** int(m.group(1))).ravel()
+            elif p.name == ILS_SCALE:
+                K[:, col_idx] = Dsig * sigma0
+            else:                                  # zlo: value = x (absolute); y += x * zlo_ref
+                if not np.isfinite(zlo_ref):
+                    raise ValueError("a free zlo row needs instrument_ref={'zlo_ref': ...}")
+                K[:, col_idx] = zlo_ref
     return y, K, K_g

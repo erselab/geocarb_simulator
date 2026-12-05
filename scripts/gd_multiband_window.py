@@ -34,6 +34,7 @@ from geocarb_gert import jacobians as jac  # noqa: E402
 from geocarb_gert.joint_state import (build_forward_state, default_pad_for_psf, gauss_newton_state,  # noqa: E402
                                        pixel_density_bin_centers, state_spec_from_scene)
 from geocarb_gert.multiband import BandRef, joint_spec_from_scene  # noqa: E402
+from geocarb_gert.instrument_state import instrument_bases, parse_instrument_override  # noqa: E402
 from geocarb_gert.multiband_geometry import geomcfg_tag  # noqa: E402
 from geocarb_gert.multiband_geometry import (build_window_tiles_multiband, band_tables,  # noqa: E402
                                               joint_anchor_eta_range, eta_to_row)
@@ -112,7 +113,8 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                            psf_fwhm_px=1.5, verbose=True, hook=None, aerosol=False,
                            bin_centers_override=None, noise_seed=None, truth_cloud=None, lm_fast=True, diagnostics=False,
                            height_param="absolute", amplitude_param="linear", perturb_aerosol_prior=None,
-                           albedo_grid="anchors", albedo_corr_km=None):
+                           albedo_grid="anchors", albedo_corr_km=None, instrument_bases=(),
+                           instrument_sigmas=None, truth_instrument=None):
     """Joint hi-res solve of one window.
 
     rows_by_fpa : {fpa: (row_lo, row_hi)}; the FIRST entry is the reference band (sets G).
@@ -187,7 +189,7 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
         # truth_cloud with tau0 = 0 is the matching clear-sky control (same XRTM truth, no cloud), so the clear-sky
         # multiple-scattering vs single_scatter difference can be subtracted out of any cloud effect.
         truth_surface = {**als.SURFACE_FIELDS, **truth_cloud.surface_fields()}
-    y_true, Sy, noise_check = {}, {}, {}
+    y_true, Sy, noise_check, instrument_ref = {}, {}, {}, {}
     for f in fpas:
         b = B[f]
         truth_spec = state_spec_from_scene(anchor_etas, free=(), fields=als.STATE_FIELDS, band_label=b["label"],
@@ -198,10 +200,20 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
         if truth_cloud is not None:
             truth_spectrum = gjr._make_state_spectrum(absco, b["wide_inst"], geo, solar, b["albedo"], solver="xrtm")
             os.environ["GEOCARB_AEROSOL_TYPE"] = "cloud_water"      # truth only; restored right after the truth forward
+        if truth_instrument and truth_instrument.get("zlo", 0.0) != 0.0:
+            # the zero offset is a fraction of the band's own nominal signal level: render once without it
+            y_nom = build_forward_state(f, b["rows"], anchor_etas, truth_spec, truth_spectrum, b["wn_hires"], b["ils"],
+                                        pad=retrieval_pad, state_interp=state_interp, n_workers=anchor_workers,
+                                        spatial_psf_fwhm_px=psf_fwhm_px)(np.array([]))
+            instrument_ref[f] = {"zlo_ref": float(np.median(y_nom))}
         fwd_t = build_forward_state(f, b["rows"], anchor_etas, truth_spec, truth_spectrum, b["wn_hires"], b["ils"],
                                     pad=retrieval_pad, state_interp=state_interp, n_workers=anchor_workers,
-                                    spatial_psf_fwhm_px=psf_fwhm_px)
+                                    spatial_psf_fwhm_px=psf_fwhm_px, fixed_instrument=truth_instrument,
+                                    instrument_ref=instrument_ref.get(f))
         y_true[f] = fwd_t(np.array([]))
+        # 2026-11-24: reference signal level for the zero-level-offset row (a fraction of it): the band's median
+        # noiseless truth signal -- a fixed unit, not a fitted quantity
+        instrument_ref.setdefault(f, {"zlo_ref": float(np.median(y_true[f]))})
         if truth_cloud is not None:
             if prev_type is None:
                 os.environ.pop("GEOCARB_AEROSOL_TYPE", None)
@@ -262,6 +274,14 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                                surface_positions=anchor_etas, row_positions=row_positions,
                                prior_anchor_density=None, row_sub_bin_anomaly=None, kinds=kinds_,
                                gamma=gamma, row_bounds=gjr.ROW_BOUNDS, sigmas=sigmas_)
+    if instrument_bases:
+        # 2026-11-24 (user: "put the dispersion optimization into the retrieval"): per-band instrument rows --
+        # dispersion polynomial / ILS width scale / zero-level offset (geocarb_gert.instrument_state)
+        from geocarb_gert.instrument_state import make_instrument_rows
+        from geocarb_gert.multiband import MultiBandState
+        from geocarb_gert.joint_state import StateSpec
+        mb = MultiBandState(StateSpec(list(mb.joint.params) + make_instrument_rows(
+            [bd.label for bd in bands], list(instrument_bases), instrument_sigmas)), bands)
     perturb_info = None
     if perturb_aerosol_prior is not None:
         perturb_info = _perturb_aerosol_prior(mb.joint, [n for n in ("amplitude_aerosol", "height_aerosol", "height_offset_aerosol")
@@ -278,7 +298,8 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
             b, view = B[f], mb.view(i)
             forwards.append(build_forward_state(f, b["rows"], anchor_etas, view, b["spectrum"], b["wn_hires"],
                                                 b["ils"], pad=retrieval_pad, state_interp=state_interp,
-                                                n_workers=anchor_workers, spatial_psf_fwhm_px=psf_fwhm_px))
+                                                n_workers=anchor_workers, spatial_psf_fwhm_px=psf_fwhm_px,
+                                                instrument_ref=instrument_ref[f]))
             holder = [jac.LinearizePool(anchor_workers, b["spectrum_jac"]) if anchor_workers > 1 else None]
             pools.append(holder)
 
@@ -292,7 +313,8 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                     try:
                         return jac.linearize(f, b["rows"], anchor_etas, view, b["spectrum_jac"], b["wn_hires"],
                                              b["ils"], x, pad=gjr.PAD, state_interp=state_interp,
-                                             n_workers=anchor_workers, pool=holder[0])
+                                             n_workers=anchor_workers, pool=holder[0],
+                                             instrument_ref=instrument_ref[f])
                     except jac.PoolHangError as e:
                         if holder[0] is None or attempt == 2:
                             raise
@@ -353,7 +375,13 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                                    for i, f in enumerate(fpas)},
                 n_data_by_band=dict(zip(fpas, sizes)), n_free=int(np.asarray(x).size),
                 resid_shape_by_band={f: tuple(y_true[f].shape) for f in fpas}, y=y,
+                instrument_bases=list(instrument_bases), truth_instrument=truth_instrument, instrument_ref=instrument_ref,
                 t_solve=time.time() - t0, eta_convention="slit_image_long_wl")
+
+
+def _short_hash(text: str) -> str:
+    import hashlib
+    return hashlib.sha1(text.encode()).hexdigest()[:8]
 
 
 def main():
@@ -449,6 +477,18 @@ def main():
                          "wavelength map unchanged; eta<->row mapping unchanged). Requires --geometry-config or --rows so "
                          "the tiles/bins match a keystone run (the automatic tiling is keystone-driven and would "
                          "collapse to minimum-width windows). Results carry the _nokeystone filename tag.")
+    ap.add_argument("--dispersion-order", type=int, default=-1,
+                    help="retrieve a per-band dispersion polynomial of this order (0 = rigid shift, 1 = + stretch, "
+                         "2 = + quadratic; cm-1, in the normalised detector column); -1 (default) = none. Tag _disp<K>")
+    ap.add_argument("--ils-scale", action="store_true", help="retrieve a per-band Gaussian ILS width multiplier. Tag _ilsw")
+    ap.add_argument("--zero-offset", action="store_true",
+                    help="retrieve a per-band zero-level offset (fraction of the band's median signal). Tag _zlo")
+    ap.add_argument("--disp-sigma", type=float, default=None, help="prior sigma per dispersion coefficient [cm-1] (default 0.2)")
+    ap.add_argument("--ils-scale-sigma", type=float, default=None, help="prior sigma of the ILS width multiplier (default 0.05)")
+    ap.add_argument("--zlo-sigma", type=float, default=None, help="prior sigma of the zero offset [fraction] (default 0.01)")
+    ap.add_argument("--truth-instrument", default=None,
+                    help="perturb the TRUTH instrument (same for every band), e.g. 'disp_a0=0.05,ils_scale=1.03,zlo=0.002' "
+                         "-- a calibration error for the instrument rows to recover. Tag _tinst-<hash>")
     ap.add_argument("--out", default=None, help="output pickle (default under results/realistic_prior/multiband/)")
     a = ap.parse_args()
     if a.no_keystone:
@@ -546,7 +586,9 @@ def main():
         + ("" if a.prior_fields == "structural" else f"_prior-{a.prior_fields}") + ("_aero" if a.aerosol else "") \
         + (f"_geomcfg-{geomcfg_tag(a.geometry_config)}" if a.geometry_config else "") + (f"_{a.aerosol_type}" if (a.aerosol and a.aerosol_type) else "") + (f"_noise{a.noise_seed}" if a.noise_seed is not None else "") + ("_hrel" if a.height_param != "absolute" else "") + ("_alog" if a.amplitude_param == "log" else "") + (f"_pert{a.perturb_aerosol_prior}" if a.perturb_aerosol_prior is not None else "") + (f"_cloud-tau{a.cloud_tau:g}-p{a.cloud_p_hpa:g}" if a.cloud_tau is not None else "") + ("_nokeystone" if a.no_keystone else "") + ("_lmfast" if a.lm_fast else "") + (f"_priorform-{a.prior_form}" if a.prior_form else "") + (f"_interp-{a.state_interp}" if a.state_interp else "") \
         + ("_albbins" if a.albedo_grid == "bins" else "") + (f"_psf{a.psf_fwhm_px:g}" if a.psf_fwhm_px != 1.5 else "") \
-        + (f"_albcorr{a.albedo_corr_km:g}" if a.albedo_corr_km is not None else "")
+        + (f"_albcorr{a.albedo_corr_km:g}" if a.albedo_corr_km is not None else "") \
+        + (f"_disp{a.dispersion_order}" if a.dispersion_order >= 0 else "") + ("_ilsw" if a.ils_scale else "") \
+        + ("_zlo" if a.zero_offset else "") + (f"_tinst-{_short_hash(a.truth_instrument)}" if a.truth_instrument else "")
     def add_run_metadata(res):
         from geocarb_gert.aerosol_defaults import resolve_aerosol_type
         res["aerosol_type"] = resolve_aerosol_type() if a.aerosol else None
@@ -556,11 +598,17 @@ def main():
         res["albedo_grid"] = a.albedo_grid
         res["psf_fwhm_px"] = float(a.psf_fwhm_px)
         res["albedo_corr_km"] = a.albedo_corr_km
+        res["instrument_cli"] = dict(dispersion_order=a.dispersion_order, ils_scale=a.ils_scale, zero_offset=a.zero_offset,
+                                     disp_sigma=a.disp_sigma, ils_scale_sigma=a.ils_scale_sigma, zlo_sigma=a.zlo_sigma,
+                                     truth_instrument=a.truth_instrument)
         res["geometry_config"] = str(a.geometry_config) if a.geometry_config else None
         res["geometry_tile"] = a.tile if a.geometry_config else None
         res["prior_form"] = a.prior_form or gjr._defaults.prior_form
         res["state_interp"] = a.state_interp or gjr._defaults.state_interp
         res["height_param"], res["amplitude_param"], res["perturb_aerosol_prior"] = a.height_param, a.amplitude_param, a.perturb_aerosol_prior
+    inst_bases = instrument_bases(a.dispersion_order, a.ils_scale, a.zero_offset)
+    inst_sigmas = {k: v for k, v in (("disp", a.disp_sigma), ("ils_scale", a.ils_scale_sigma), ("zlo", a.zlo_sigma))
+                   if v is not None}
     out = Path(a.out) if a.out else REPO / "results/realistic_prior/multiband" / f"{name}.pkl"
     if len(out.name) + len("_FAILED") > 255:
         sys.exit(f"output filename is {len(out.name)} chars (> 255 filesystem limit): {out.name}")
@@ -571,7 +619,9 @@ def main():
                                      aerosol=a.aerosol, bin_centers_override=geom_bin_centers, prior_form=a.prior_form, state_interp=a.state_interp,
                                      height_param=a.height_param, amplitude_param=a.amplitude_param,
                                      perturb_aerosol_prior=a.perturb_aerosol_prior, albedo_grid=a.albedo_grid,
-                                     psf_fwhm_px=a.psf_fwhm_px, albedo_corr_km=a.albedo_corr_km)
+                                     psf_fwhm_px=a.psf_fwhm_px, albedo_corr_km=a.albedo_corr_km,
+                                     instrument_bases=inst_bases, instrument_sigmas=inst_sigmas,
+                                     truth_instrument=parse_instrument_override(a.truth_instrument))
     except Exception as exc:
         part = getattr(exc, "partial_result", None)
         if part is not None:

@@ -1669,7 +1669,8 @@ def _render_one_missing_anchor(g):
 def build_forward_state(fpa, rows_win, scene_etas, spec: StateSpec, spectrum,
                         wn_hires, ils, pad: int = 4, state_interp: str = "linear",
                         n_workers: int | None = 1, min_parallel_anchors: int = 8,
-                        spatial_psf_fwhm_px: float = 1.5):
+                        spatial_psf_fwhm_px: float = 1.5, instrument_ref: dict | None = None,
+                        fixed_instrument: dict | None = None):
     """``forward(x) -> raveled sub-image`` for a :class:`StateSpec`, on an
     arbitrary set of scene positions.
 
@@ -1760,8 +1761,18 @@ def build_forward_state(fpa, rows_win, scene_etas, spec: StateSpec, spectrum,
         the nominal 1.5px default) simulates an uncorrected/uncalibrated
         defocus event; matching values simulates a known, modeled one.
         Default 1.5 reproduces every existing caller's behavior exactly.
+    instrument_ref : dict, optional
+        ``{"zlo_ref": signal level}`` -- the radiance a zero-level-offset row's
+        fraction multiplies (2026-11-24, geocarb_gert.instrument_state). Only
+        needed when the spec has a ``zlo`` row or `fixed_instrument` sets one.
+    fixed_instrument : dict, optional
+        Instrument state for every instrument quantity the spec does NOT carry
+        as a row (``disp``, ``ils_scale``, ``zlo``) -- e.g. a perturbed TRUTH
+        instrument. ``None``: nominal (no shift, width scale 1, no offset), the
+        behaviour before instrument rows existed.
     """
     import multiprocessing as mp
+    from .instrument_state import instrument_from_spec
     from . import gd_render
     from .focalplane import footprint_average_scene
     from .gd_render import available_cpus
@@ -1820,8 +1831,13 @@ def build_forward_state(fpa, rows_win, scene_etas, spec: StateSpec, spectrum,
         # nothing real -- every RETURNED row's own footprint is safely
         # inside scene_etas' coverage by construction (PAD >= pad).
         radiance = footprint_average_scene(scene_etas, cache_S)
-        return gd_render.predict_neighborhood(fpa, rows_win, wn_hires, radiance,
-                                              ils, pad=pad, footprint=True,
-                                              spatial_psf_fwhm_px=spatial_psf_fwhm_px).ravel()
+        inst = instrument_from_spec(spec, x, fixed_instrument)
+        img = gd_render.predict_neighborhood(fpa, rows_win, wn_hires, radiance,
+                                             ils, pad=pad, footprint=True,
+                                             spatial_psf_fwhm_px=spatial_psf_fwhm_px,
+                                             instrument=inst).ravel()
+        if inst["zlo"] != 0.0:
+            img = img + inst["zlo"] * float((instrument_ref or {})["zlo_ref"])
+        return img
 
     return forward
