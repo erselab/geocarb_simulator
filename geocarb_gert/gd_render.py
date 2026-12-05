@@ -464,6 +464,23 @@ def predict_neighborhood(
     shift = dispersion_shift(instrument.get("disp"))
     ils = scaled_ils(ils, float(instrument.get("ils_scale", 1.0)))
     convolve = _CONVOLVE_BY_MODE[mode]
+    stray = instrument.get("stray")
+    if stray is not None:
+        # 2026-12-05, truth only: echelle stray light (geocarb_gert.stray_light) added to the exact
+        # per-pixel core convolution -- core_frac * core(S_j) + scattered light of the row's mean
+        # spectrum (the scattered light varies slowly along the slit, so one spectrum per row is used)
+        if mode != "value" or active_fn is not None:
+            raise NotImplementedError("stray light is a truth-rendering option (mode='value', no active_fn)")
+        from . import stray_light as _sl
+        _core_convolve = convolve
+        _k = _sl.split_kernel(stray["params"], stray["dnu_per_px"], float(wn_hires[1] - wn_hires[0]))
+
+        def convolve(wn, S, nu, ils_):
+            S = np.asarray(S, float)
+            core = _core_convolve(wn, S, nu, ils_)
+            broad = _sl.broad_light(wn, S.mean(axis=0), nu, *_k, dnu_per_px=stray["dnu_per_px"],
+                                    filter_extra_px=stray.get("filter_extra_px", 0.0))
+            return _k[0] * core + broad
     rows = np.asarray(rows, dtype=int)
     row_lo, row_hi = int(rows.min()) - pad, int(rows.max()) + pad
     rows_padded = np.arange(max(0, row_lo), min(N_PX, row_hi + 1))

@@ -207,3 +207,51 @@ def scale_to_wavelength(p: StrayLightParams, lam_ref_nm: float, lam_nm: float,
         tail_rolloff_px=p.tail_rolloff_px * s,
         source=(p.source + f" | scaled {lam_ref_nm:.0f}->{lam_nm:.0f} nm (ghost/tail lambda-scaling)").strip(" |"),
     )
+
+
+# -- truth rendering (2026-12-05): stray light added to an exact per-pixel core convolution ------------
+
+def split_kernel(p: StrayLightParams, dnu_per_px: float, dwn: float):
+    """The PSF split into its core and the broad (ghosts + tail) part on a hi-res wavenumber grid.
+
+    Returns ``(core_frac, off_wn, w_broad)``: the core's share of the unit-area PSF, and the broad
+    part's discrete weights at offsets ``off_wn = wn_out - wn_src`` [cm-1] (they sum to
+    ``1 - core_frac``). Slit convolution is not applied: in the renderer the core is the simulator's
+    own (filled-slit) Gaussian ILS and only the scattered light is added to it.
+    """
+    from dataclasses import replace
+    q = replace(p, slit_width_px=0.0)
+    half_px = q.tail_extent_px + 6 * q.tail_rolloff_px
+    n_half = int(np.ceil(half_px * dnu_per_px / dwn))
+    off_wn = np.arange(-n_half, n_half + 1) * dwn
+    sgn = 1.0 if q.short_wl_negative else -1.0
+    c = components(sgn * off_wn / dnu_per_px, q)
+    tot = c["core"].sum() + c["ghosts"].sum() + c["tail"].sum()
+    return float(c["core"].sum() / tot), off_wn, (c["ghosts"] + c["tail"]) / tot
+
+
+def broad_light(wn_hires, S, pix_wn, core_frac, off_wn, w_broad, dnu_per_px: float,
+                filter_extra_px: float = 0.0, continuum_pct: float = 98.0) -> np.ndarray:
+    """Scattered light (ghosts + tail) of spectrum ``S`` on uniform ``wn_hires``, sampled at ``pix_wn``.
+
+    Light from beyond the hi-res grid but inside the order-sorting filter (``filter_extra_px`` pixels
+    past each grid edge, top-hat filter) is represented by the spectrum's continuum level (its
+    ``continuum_pct`` percentile) -- the off-chip spectrum itself is not computed.
+    """
+    from scipy.signal import fftconvolve
+    wn_hires = np.asarray(wn_hires, float)
+    dwn = float(wn_hires[1] - wn_hires[0])
+    n_pad = int(np.ceil(filter_extra_px * dnu_per_px / dwn))
+    if n_pad:
+        cont = float(np.percentile(S, continuum_pct))
+        S = np.concatenate([np.full(n_pad, cont), S, np.full(n_pad, cont)])
+        wn = wn_hires[0] + (np.arange(S.size) - n_pad) * dwn
+    else:
+        wn = wn_hires
+    full = fftconvolve(S, w_broad, mode="same")
+    return np.interp(pix_wn, wn, full)
+
+
+def band_params(p_ref: StrayLightParams, lam_ref_nm: float, lam_nm: float, nominal_fwhm_px: float):
+    """The reference kernel carried to a band (echelle scaling), with that band's nominal core width."""
+    return scale_to_wavelength(p_ref, lam_ref_nm, lam_nm, core_fwhm_px=nominal_fwhm_px)

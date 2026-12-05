@@ -71,6 +71,8 @@ def instrument_from_values(vals: dict | None, fixed: dict | None = None) -> dict
     out = {"disp": (), "ils_scale": 1.0, "zlo": 0.0}
     if fixed:
         out.update({k: v for k, v in fixed.items() if k in out})
+        if fixed.get("stray") is not None:      # truth-only stray light (gd_render.predict_neighborhood)
+            out["stray"] = fixed["stray"]
     vals = vals or {}
     disp = {int(DISP_RE.match(n).group(1)): float(np.ravel(v)[0]) for n, v in vals.items() if DISP_RE.match(n)}
     if disp:

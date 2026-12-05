@@ -114,7 +114,7 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                            bin_centers_override=None, noise_seed=None, truth_cloud=None, lm_fast=True, diagnostics=False,
                            height_param="absolute", amplitude_param="linear", perturb_aerosol_prior=None,
                            albedo_grid="anchors", albedo_corr_km=None, instrument_bases=(),
-                           instrument_sigmas=None, truth_instrument=None):
+                           instrument_sigmas=None, truth_instrument=None, truth_stray=None):
     """Joint hi-res solve of one window.
 
     rows_by_fpa : {fpa: (row_lo, row_hi)}; the FIRST entry is the reference band (sets G).
@@ -206,9 +206,12 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                                         pad=retrieval_pad, state_interp=state_interp, n_workers=anchor_workers,
                                         spatial_psf_fwhm_px=psf_fwhm_px)(np.array([]))
             instrument_ref[f] = {"zlo_ref": float(np.median(y_nom))}
+        fixed_t = truth_instrument
+        if truth_stray is not None:
+            fixed_t = {**(truth_instrument or {}), "stray": stray_for_band(f, truth_stray)}
         fwd_t = build_forward_state(f, b["rows"], anchor_etas, truth_spec, truth_spectrum, b["wn_hires"], b["ils"],
                                     pad=retrieval_pad, state_interp=state_interp, n_workers=anchor_workers,
-                                    spatial_psf_fwhm_px=psf_fwhm_px, fixed_instrument=truth_instrument,
+                                    spatial_psf_fwhm_px=psf_fwhm_px, fixed_instrument=fixed_t,
                                     instrument_ref=instrument_ref.get(f))
         y_true[f] = fwd_t(np.array([]))
         # 2026-11-24: reference signal level for the zero-level-offset row (a fraction of it): the band's median
@@ -379,6 +382,36 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                 t_solve=time.time() - t0, eta_convention="slit_image_long_wl")
 
 
+def load_truth_stray(path, ref_nm=764.0, filter_extra_px=0.0, fit=True):
+    """Reference stray-light kernel for the TRUTH (2026-12-05): the parameter file (gitignored when it is
+    derived from controlled data), its tail refitted to the file's `ilsf_points` as in
+    stray_light_heliostat_check.py."""
+    import yaml
+    from geocarb_gert import stray_light as sl
+    raw = yaml.safe_load(open(path))
+    pts = raw.pop("ilsf_points", None)
+    p = sl.StrayLightParams(**{k: (tuple(v) if k == "ghost_amps" else v) for k, v in raw.items()})
+    if fit and pts:
+        from stray_light_heliostat_check import fit_tail
+        p, _ = fit_tail(pts, p)
+    return dict(params=p, ref_nm=float(ref_nm), filter_extra_px=float(filter_extra_px), path=str(path))
+
+
+def stray_for_band(f, ts):
+    """`gd_render` stray dict for band `f`: the reference kernel carried to the band's centre wavelength
+    with the band's nominal core width, and the band's centre-row dispersion."""
+    from geocarb_gert import gd_polynomials as gdp
+    from geocarb_gert import stray_light as sl
+    lam, _ = gdp.xy_to_wavelength_slit(f, np.arange(1024.0), np.full(1024, 511.5))
+    lam_nm = np.asarray(lam) * 1e3
+    dl = float(np.median(np.abs(np.diff(lam_nm))))
+    lam_c = float(lam_nm.mean())
+    R = GEOCARB_BANDS[f][4]
+    p = sl.band_params(ts["params"], ts["ref_nm"], lam_c, (lam_c / R) / dl)
+    dnu = float(np.median(np.abs(np.diff(1.0e7 / lam_nm))))
+    return dict(params=p, dnu_per_px=dnu, filter_extra_px=ts["filter_extra_px"] * lam_c / ts["ref_nm"])
+
+
 def _short_hash(text: str) -> str:
     import hashlib
     return hashlib.sha1(text.encode()).hexdigest()[:8]
@@ -489,6 +522,13 @@ def main():
     ap.add_argument("--truth-instrument", default=None,
                     help="perturb the TRUTH instrument (same for every band), e.g. 'disp_a0=0.05,ils_scale=1.03,zlo=0.002' "
                          "-- a calibration error for the instrument rows to recover. Tag _tinst-<hash>")
+    ap.add_argument("--truth-stray", default=None,
+                    help="stray-light parameter file (geocarb_gert.stray_light) for the TRUTH only: echelle ghosts + "
+                         "tail added to the nominal ILS, carried to every band by echelle scaling. Tag _tstray-<hash>")
+    ap.add_argument("--truth-stray-ref-nm", type=float, default=764.0, help="wavelength the parameter file describes")
+    ap.add_argument("--truth-stray-filter-px", type=float, default=0.0,
+                    help="order-sorting filter passband beyond each chip edge [reference-band px; scaled with the "
+                         "kernel]; light there enters at the continuum level")
     ap.add_argument("--out", default=None, help="output pickle (default under results/realistic_prior/multiband/)")
     a = ap.parse_args()
     if a.no_keystone:
@@ -588,7 +628,8 @@ def main():
         + ("_albbins" if a.albedo_grid == "bins" else "") + (f"_psf{a.psf_fwhm_px:g}" if a.psf_fwhm_px != 1.5 else "") \
         + (f"_albcorr{a.albedo_corr_km:g}" if a.albedo_corr_km is not None else "") \
         + (f"_disp{a.dispersion_order}" if a.dispersion_order >= 0 else "") + ("_ilsw" if a.ils_scale else "") \
-        + ("_zlo" if a.zero_offset else "") + (f"_tinst-{_short_hash(a.truth_instrument)}" if a.truth_instrument else "")
+        + ("_zlo" if a.zero_offset else "") + (f"_tinst-{_short_hash(a.truth_instrument)}" if a.truth_instrument else "") \
+        + (f"_tstray-{_short_hash(f'{a.truth_stray}|{a.truth_stray_ref_nm}|{a.truth_stray_filter_px}')}" if a.truth_stray else "")
     def add_run_metadata(res):
         from geocarb_gert.aerosol_defaults import resolve_aerosol_type
         res["aerosol_type"] = resolve_aerosol_type() if a.aerosol else None
@@ -600,7 +641,8 @@ def main():
         res["albedo_corr_km"] = a.albedo_corr_km
         res["instrument_cli"] = dict(dispersion_order=a.dispersion_order, ils_scale=a.ils_scale, zero_offset=a.zero_offset,
                                      disp_sigma=a.disp_sigma, ils_scale_sigma=a.ils_scale_sigma, zlo_sigma=a.zlo_sigma,
-                                     truth_instrument=a.truth_instrument)
+                                     truth_instrument=a.truth_instrument, truth_stray=a.truth_stray,
+                                     truth_stray_ref_nm=a.truth_stray_ref_nm, truth_stray_filter_px=a.truth_stray_filter_px)
         res["geometry_config"] = str(a.geometry_config) if a.geometry_config else None
         res["geometry_tile"] = a.tile if a.geometry_config else None
         res["prior_form"] = a.prior_form or gjr._defaults.prior_form
@@ -621,7 +663,9 @@ def main():
                                      perturb_aerosol_prior=a.perturb_aerosol_prior, albedo_grid=a.albedo_grid,
                                      psf_fwhm_px=a.psf_fwhm_px, albedo_corr_km=a.albedo_corr_km,
                                      instrument_bases=inst_bases, instrument_sigmas=inst_sigmas,
-                                     truth_instrument=parse_instrument_override(a.truth_instrument))
+                                     truth_instrument=parse_instrument_override(a.truth_instrument),
+                                     truth_stray=(load_truth_stray(a.truth_stray, a.truth_stray_ref_nm, a.truth_stray_filter_px)
+                                                  if a.truth_stray else None))
     except Exception as exc:
         part = getattr(exc, "partial_result", None)
         if part is not None:
