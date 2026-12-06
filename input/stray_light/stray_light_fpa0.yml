@@ -1,0 +1,32 @@
+# FPA0 (O2 A) extended ILS: values read off the EPT stray-light figures in the SES-GS test-data
+# report (point-source kernel and ILSF, slides 70-72). See README.md in this folder.
+source: "EPT stray-light figures (report slides 70 and 72), digitised by eye 2026-11-25; treated as POINT-SOURCE (laser spot) data = PSF, convolved with slit top hat for the ILSF"
+core_fwhm_px: 2.68          # nu/R = 13088/19000 cm-1 at 0.257 cm-1/px (simulator nominal)
+core_broadening: 1.0        # PSF core = nominal nu/R width; broadening now comes from the slit top hat
+slit_width_px: 2.0          # PLACEHOLDER slit image width (spectral) -- gives ILSF FWHM ~+11%; needs the real value
+ghost_spacing_px: 23.5      # Rowland ghost period on FPA0
+ghost_amps: [1.7e-3, 1.5e-4, 1.0e-4]   # above the tail, relative to core peak
+tail_amp: 1.0e-3            # starting values; refit to ilsf_points below
+tail_width_px: 5.0
+tail_power: 0.53
+tail_asym: 1.2
+tail_extent_px: 2048.0
+tail_rolloff_px: 300.0
+filter_halfwidth_extra_px: 0.0
+# [offset px (negative = shorter wavelength), level relative to peak], read between the ghosts
+ilsf_points:
+  - [-385, 9.0e-5]
+  - [-295, 1.1e-4]
+  - [-195, 1.5e-4]
+  - [-95, 2.2e-4]
+  - [-60, 2.8e-4]
+  - [-36, 3.5e-4]
+  - [-15, 5.0e-4]
+  - [15, 5.0e-4]
+  - [36, 3.0e-4]
+  - [60, 2.2e-4]
+  - [105, 1.5e-4]
+  - [205, 1.0e-4]
+  - [305, 8.0e-5]
+  - [405, 7.0e-5]
+  - [605, 6.0e-5]

@@ -16,10 +16,10 @@ The tail shape (A, w, p) is fitted to digitised point-source (PSF) levels listed
 file (`ilsf_points`: [offset_px, level relative to peak]); with ``--no-fit`` the file's tail values
 are used as given.
 
-Parameter files derived from controlled test data live under input/private/ and the figure goes
-to plots/private/ -- both gitignored.
+The kernel parameter files are in input/stray_light/ (see its README); the figure goes to
+plots/private/.
 
-    python scripts/stray_light_heliostat_check.py --params input/private/stray_light_fpa0.yml
+    python scripts/stray_light_heliostat_check.py --params input/stray_light/stray_light_fpa0.yml
 """
 from __future__ import annotations
 

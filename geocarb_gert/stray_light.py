@@ -15,9 +15,8 @@ wavelengths that fall off the chip but inside the order-sorting filter still sca
 through the tail; the filter window enters as the extent of the high-resolution spectrum
 (:func:`filter_window`), not through the kernel.
 
-No instrument numbers live here: they are loaded from a parameter file
-(:func:`load_params`). Values derived from the controlled test data are kept in the gitignored
-``input/private/`` tree.
+No instrument numbers live here: they are loaded from a parameter file (:func:`load_params`).
+The GeoCarb FPA0 kernel and its description are in ``input/stray_light/``.
 """
 from __future__ import annotations
 

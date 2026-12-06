@@ -38,7 +38,7 @@ if "--exp4" in sys.argv:
     # forward model (--retrieval-stray + --stray-amp, prior 1, sigma 3). Kernel shape correct (the truth's) or
     # deliberately wrong (half-strength ghosts, steeper narrower symmetric tail: 3.5x less scattered energy).
     # Truths: nominal (no stray light) and experiment 3's two stray-light truths. Keystone tiles only.
-    STRAY, WRONG = "input/private/stray_light_fpa0.yml", "input/private/stray_light_fpa0_wrongshape.yml"
+    STRAY, WRONG = "input/stray_light/stray_light_fpa0.yml", "input/stray_light/stray_light_fpa0_wrongshape.yml"
     AMP = "--stray-amp --stray-amp-sigma 3"
     lines = []
     for truth, fx, cases in (("nominal", 0, (("Damp", STRAY, RETR["D"]),)),
@@ -58,7 +58,7 @@ if "--exp4" in sys.argv:
     print(f"{len(lines)} tasks -> slurm_out/calexp4_tasks.tsv")
     sys.exit()
 if "--exp3" in sys.argv:
-    STRAY = "input/private/stray_light_fpa0.yml"
+    STRAY = "input/stray_light/stray_light_fpa0.yml"
     lines = []
     for fx in (0, 400):
         for r in ("D", "A"):

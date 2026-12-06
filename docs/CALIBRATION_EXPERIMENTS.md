@@ -125,7 +125,7 @@ The truth is rendered with an extended instrument line shape; the retrieval stil
 - **Kernel** (`geocarb_gert/stray_light.py`): Gaussian core + Rowland ghosts at ±k·d + a power-law tail
   `A (1 + (x/w)²)^(−p/2)` with a short-wavelength asymmetry and a Gaussian roll-off, in detector-pixel
   offsets. Parameters come from a parameter file (`--truth-stray`); the one used
-  (`input/private/stray_light_fpa0.yml`) was fitted to the FPA0 point-source stray-light test data:
+  (`input/stray_light/stray_light_fpa0.yml`) was fitted to the FPA0 point-source stray-light test data:
   2.68 px core, ghosts every 23.5 px with amplitudes 1.7e-3, 1.5e-4, 1.0e-4 of the peak, and the tail
   refitted to 15 digitised levels (A ≈ 6.3e-4, w ≈ 10 px, p ≈ 0.59, short-wavelength asymmetry 1.25).
   That tail is provisional: the O2A test lasers' own broadband background (optical spectrum analyser
@@ -189,7 +189,7 @@ and a per-band amplitude `stray_amp` (`--stray-amp`): each pixel is
 and the image is linear in a (exact Jacobian column, mode `dstray` of `gd_render.predict_neighborhood`).
 Prior a = 1, σ = 3 (loose, so a wrong kernel can be rescaled), bounds −1 to 10.
 
-- **Kernels.** *Correct:* the truth's kernel. *Wrong* (`input/private/stray_light_fpa0_wrongshape.yml`):
+- **Kernels.** *Correct:* the truth's kernel. *Wrong* (`input/stray_light/stray_light_fpa0_wrongshape.yml`):
   half-strength ghosts and a steeper, narrower, symmetric tail (w 6 px, p 0.85, no asymmetry): 2.9% of
   the energy scattered instead of 10.0%, and a far tail 5× lower at 300 px.
 - **Jacobian check** (`check_multiband_jacobian.py --retrieval-stray … --stray-amp`, at the prior and at a

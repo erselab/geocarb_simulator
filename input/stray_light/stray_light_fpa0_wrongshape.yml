@@ -1,0 +1,16 @@
+# Deliberately WRONG retrieval kernel for the stray-amplitude robustness test (2026-12-05): same structure and
+# core as stray_light_fpa0.yml, but half-strength ghosts and a steeper, narrower, symmetric tail (the fitted
+# truth tail is A ~6.3e-4, w ~10 px, p ~0.59, asym ~1.25). No ilsf_points, so these values are used as given.
+source: "wrong-shape test kernel derived from stray_light_fpa0.yml"
+core_fwhm_px: 2.68
+core_broadening: 1.0
+slit_width_px: 2.0
+ghost_spacing_px: 23.5
+ghost_amps: [8.5e-4, 7.5e-5, 5.0e-5]
+tail_amp: 6.3e-4
+tail_width_px: 6.0
+tail_power: 0.85
+tail_asym: 1.0
+tail_extent_px: 2048.0
+tail_rolloff_px: 300.0
+filter_halfwidth_extra_px: 0.0
