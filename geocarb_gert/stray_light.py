@@ -231,24 +231,29 @@ def split_kernel(p: StrayLightParams, dnu_per_px: float, dwn: float):
 
 
 def broad_light(wn_hires, S, pix_wn, core_frac, off_wn, w_broad, dnu_per_px: float,
-                filter_extra_px: float = 0.0, continuum_pct: float = 98.0) -> np.ndarray:
+                filter_extra_px: float = 0.0, edge_frac: float = 0.02, deriv: bool = False) -> np.ndarray:
     """Scattered light (ghosts + tail) of spectrum ``S`` on uniform ``wn_hires``, sampled at ``pix_wn``.
 
     Light from beyond the hi-res grid but inside the order-sorting filter (``filter_extra_px`` pixels
-    past each grid edge, top-hat filter) is represented by the spectrum's continuum level (its
-    ``continuum_pct`` percentile) -- the off-chip spectrum itself is not computed.
+    past each grid edge, top-hat filter) continues each side at the mean of the outermost ``edge_frac``
+    of the spectrum on that side -- the off-chip spectrum itself is not computed. That level is LINEAR
+    in ``S`` (2026-12-05; it was the 98th percentile, which is not), so a derivative spectrum pushed
+    through this operator gives the exact derivative. ``deriv``: the derivative with respect to the
+    sampling wavenumber instead (a dispersion shift moves the narrow ghosts too).
     """
     from scipy.signal import fftconvolve
     wn_hires = np.asarray(wn_hires, float)
     dwn = float(wn_hires[1] - wn_hires[0])
     n_pad = int(np.ceil(filter_extra_px * dnu_per_px / dwn))
     if n_pad:
-        cont = float(np.percentile(S, continuum_pct))
-        S = np.concatenate([np.full(n_pad, cont), S, np.full(n_pad, cont)])
+        n_edge = max(1, int(round(edge_frac * S.size)))
+        S = np.concatenate([np.full(n_pad, float(np.mean(S[:n_edge]))), S, np.full(n_pad, float(np.mean(S[-n_edge:])))])
         wn = wn_hires[0] + (np.arange(S.size) - n_pad) * dwn
     else:
         wn = wn_hires
     full = fftconvolve(S, w_broad, mode="same")
+    if deriv:
+        full = np.gradient(full, dwn)
     return np.interp(pix_wn, wn, full)
 
 

@@ -9,6 +9,7 @@ what do they cost, and do they absorb calibration errors? Three experiments, all
 | 1 | nominal instrument | nested sets of calibration terms | precision cost of floating the terms |
 | 2 | known calibration error injected (`--truth-instrument`) | terms off and on | bias when ignored; recovery when fitted |
 | 3 | echelle stray light (ghosts + tail) added (`--truth-stray`) | terms off and on | can the terms absorb an error outside their form? |
+| 4 | as 3 (and nominal) | + a retrieved stray-light amplitude, correct or wrong kernel shape | does modelling the stray light remove what the terms leave? |
 
 Experiments 1 and 2 are identical-twin tests: the injected error has exactly the form the terms
 retrieve. Experiment 3 is not.
@@ -140,8 +141,11 @@ The truth is rendered with an extended instrument line shape; the retrieval stil
   convolution to 6e-13.
 - **Off-chip light:** two truths. *On-chip only:* no light from beyond the band's hi-res grid. *Filter
   +400 px:* the order-sorting filter passes 400 reference-band pixels beyond each chip edge (scaled
-  with the kernel per band); that light enters at the spectrum's continuum level (98th percentile)
-  rather than from a computed off-chip spectrum.
+  with the kernel per band); that light entered at the spectrum's continuum level (98th percentile)
+  rather than from a computed off-chip spectrum. *Changed for experiment 4:* the percentile is not
+  linear in the spectrum, so the Jacobian could not reproduce it; each side now continues at the mean
+  of the outermost 2% of the band. The "+400 px" rows below use the old percentile level; experiment 4
+  reruns that truth with the new one.
 - **Not modelled:** slit top-hat broadening (a pure width change, which experiment 2 shows `ils_scale`
   absorbs); along-slit (2D) scatter from neighbouring scene points.
 - **Runs:** both truths × configurations A and D × the five keystone tiles (20 tasks).
@@ -177,6 +181,64 @@ Retrieved calibration terms (configuration D, mean over tiles):
 - **Caveats:** provisional tail (see above; if the laser background inflates it, these are upper bounds
   for the far-tail part); no along-slit scatter; off-chip light at the continuum level; one noise draw.
 
+## Experiment 4: retrieving the stray-light amplitude
+
+The retrieval gets its own stray-light model (`--retrieval-stray`, same echelle scaling to each band)
+and a per-band amplitude `stray_amp` (`--stray-amp`): each pixel is
+`(1 − a·(1 − core_frac))·core + a·scattered`, so a = 1 is the kernel as given, a = 0 the plain Gaussian,
+and the image is linear in a (exact Jacobian column, mode `dstray` of `gd_render.predict_neighborhood`).
+Prior a = 1, σ = 3 (loose, so a wrong kernel can be rescaled), bounds −1 to 10.
+
+- **Kernels.** *Correct:* the truth's kernel. *Wrong* (`input/private/stray_light_fpa0_wrongshape.yml`):
+  half-strength ghosts and a steeper, narrower, symmetric tail (w 6 px, p 0.85, no asymmetry): 2.9% of
+  the energy scattered instead of 10.0%, and a far tail 5× lower at 300 px.
+- **Jacobian check** (`check_multiband_jacobian.py --retrieval-stray … --stray-amp`, at the prior and at a
+  perturbed point): every column within 6e-4 of central differences, the amplitude to 1e-12. Getting
+  there needed (a) the scattered light added on the whole row in sparse Jacobian columns, (b) the linear
+  off-chip level above, (c) the ghosts' shift included in the dispersion derivative.
+- **Runs:** 45 on the five keystone tiles (job 2660571): nominal truth with D + amplitude; each
+  stray-light truth with amplitude only, D + amplitude, D + amplitude with the wrong kernel, and (for
+  "+400 px", whose truth changed) fresh A and D baselines.
+
+Mean error against truth over five tiles (spread across tiles in brackets).
+
+| Truth | Retrieval | CO2 (ppm) | CH4 (ppb) | Surface pressure (hPa) | T offset (K) | O2A residual |
+|---|---|---|---|---|---|---|
+| Nominal | D (experiment 1) | −0.02 | −0.2 | +0.02 | 0.00 | 0.18 |
+| Nominal | D + amplitude | −0.03 | −0.2 | +0.02 | 0.00 | 0.18 |
+| Stray, on-chip | D (experiment 3) | +0.51 (0.89) | −7.7 (4.5) | −0.69 | −0.76 | 0.33 |
+| Stray, on-chip | amplitude only | −0.03 | 0.0 | +0.04 | 0.00 | 0.18 |
+| Stray, on-chip | D + amplitude | −0.03 | −0.2 | +0.03 | 0.00 | 0.18 |
+| Stray, on-chip | D + amplitude, wrong kernel | −0.12 (0.19) | −1.3 (2.4) | +0.15 | −0.11 | 0.20 |
+| Stray, +400 px | A | +56.8 (1.8) | +196 (4) | −83.0 | +2.81 | 1.77 |
+| Stray, +400 px | D | −0.81 (1.16) | −11.4 (5.3) | +1.31 | −0.84 | 0.37 |
+| Stray, +400 px | amplitude only | −0.03 | −0.1 | +0.04 | 0.00 | 0.18 |
+| Stray, +400 px | D + amplitude | −0.03 | −0.2 | +0.02 | 0.00 | 0.18 |
+| Stray, +400 px | D + amplitude, wrong kernel | −0.58 (0.28) | −1.9 (3.1) | +0.76 | −0.08 | 0.20 |
+
+Retrieved amplitude (mean over tiles; posterior σ in brackets):
+
+| Truth | Retrieval | O2A | weak CO2 | strong CO2 | CH4/CO |
+|---|---|---|---|---|---|
+| Nominal | D + amplitude | 0.00 (0.003) | 0.02 (0.05) | 0.02 (0.05) | 0.05 (0.13) |
+| Stray, on-chip | D + amplitude | 1.00 (0.003) | 1.03 (0.05) | 1.02 (0.05) | 1.05 (0.13) |
+| Stray, +400 px | D + amplitude | 1.00 (0.002) | 1.00 (0.05) | 1.02 (0.04) | 1.02 (0.12) |
+| Stray, on-chip | wrong kernel | 1.88 (0.005) | 2.08 (0.11) | 1.51 (0.10) | 2.04 (0.23) |
+| Stray, +400 px | wrong kernel | 1.99 (0.005) | 2.20 (0.11) | 1.73 (0.08) | 2.37 (0.23) |
+
+- **No cost.** With no stray light in the truth the amplitude goes to zero and the gases and their σ are
+  those of experiment 1.
+- **Correct kernel: the bias is gone.** The amplitude returns 1.00 (O2A σ 0.002–0.003) and every gas,
+  the temperature offset and the residual are back at perfect calibration. The amplitude alone does as
+  well as with the other terms; with them, the ZLO and ILS width stay at nominal instead of standing in
+  for stray light.
+- **Wrong kernel: most of the bias goes.** The amplitude rises to about 2 and the ZLO picks up 1.6–2.5%
+  of the O2A signal to cover the shape it cannot; CO2 −0.1 to −0.6 ppm and CH4 −1 to −2 ppb remain, 2–5×
+  below the terms-only case, with the O2A residual 10% above nominal. In the weaker bands the amplitude
+  scatters from tile to tile (sd 0.4–0.9), which along a real slit would show as amplitude structure.
+- **Caveat:** the correct-kernel case is the retrieval knowing the exact stray-light shape; the
+  wrong-kernel case is the realistic bracket. The provisional-tail caveats of experiment 3 apply.
+
 ## Reproducing
 
 ```bash
@@ -189,12 +251,19 @@ TASKS=slurm_out/calexp3_tasks.tsv sbatch --export=ALL --job-name=calexp3 \
     --output='slurm_out/calexp3_%A_%a.out' --array=0-19%4 scripts/submit_calibration_experiments.sbatch
 python scripts/summarize_calibration_experiments.py --job <jobid> --tasks slurm_out/calexp3_tasks.tsv \
     --log-prefix calexp3 --out results/summary/calibration_experiment3_summary.pkl
+
+python scripts/make_calibration_experiment_tasks.py --exp4    # needs both private kernel files
+TASKS=slurm_out/calexp4_tasks.tsv sbatch --export=ALL --job-name=calexp4 \
+    --output='slurm_out/calexp4_%A_%a.out' --array=0-44%4 scripts/submit_calibration_experiments.sbatch
+python scripts/summarize_calibration_experiments.py --job <jobid> --tasks slurm_out/calexp4_tasks.tsv \
+    --log-prefix calexp4 --out results/summary/calibration_experiment4_summary.pkl
 ```
 
-Runs used here: experiments 1–2 job 2653338, experiment 3 job 2657175.
+Runs used here: experiments 1–2 job 2653338, experiment 3 job 2657175, experiment 4 job 2660571.
 
 ## Next steps
 
-- Experiment 3 follow-up: retrieve the scattered-light amplitude directly instead of using the ZLO as
-  its proxy, and see whether the leftover bias goes.
+- Settle the tail: whether the measured far tail includes the test lasers' own background, and the
+  slit width; then the wrong-kernel bracket can be tightened.
+- Along-slit (2D) scatter from neighbouring scene points.
 - An ILS asymmetry term, if inhomogeneous illumination calls for one.

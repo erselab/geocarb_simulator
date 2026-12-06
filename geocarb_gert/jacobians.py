@@ -1416,7 +1416,7 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
     order = np.argsort(scene_etas)
     scene_etas = scene_etas[order]
 
-    from .instrument_state import DISP_RE, ILS_SCALE, ZLO, instrument_from_spec
+    from .instrument_state import DISP_RE, ILS_SCALE, STRAY_AMP, ZLO, instrument_from_spec
     inst_free = [p for p in spec.free_params if p.target == "instrument"]
     free = [p for p in spec.free_params if p.target != "instrument"]
     supported = (set(GAS_ROW_MOLECULE) | set(SURFACE_ROW_JACOBIAN)
@@ -1424,7 +1424,7 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
                    "amplitude_aerosol", "thickness_aerosol"})
     unsupported = [p.name for p in free if p.name not in supported]
     unsupported += [p.name for p in inst_free
-                    if not (DISP_RE.match(p.name) or p.name in (ILS_SCALE, ZLO))]
+                    if not (DISP_RE.match(p.name) or p.name in (ILS_SCALE, ZLO, STRAY_AMP))]
     if unsupported:
         raise NotImplementedError(
             f"analytic Jacobian not implemented for {unsupported}. Implemented: "
@@ -1562,6 +1562,9 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
             Dsig = apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, S, ils, pad,
                                            instrument=inst, mode="dsig")
             sigma0 = gd_render.scaled_ils(ils, 1.0).sigma
+        if STRAY_AMP in need:           # 2026-12-05: d(image)/d(stray amplitude), exact (the image is linear in it)
+            Dstray = apply_detector_operator(fpa, rows_win, wn_hires, scene_etas, S, ils, pad,
+                                             instrument=inst, mode="dstray")
         for p in inst_free:
             col_idx = slices[p.name].start
             m = DISP_RE.match(p.name)
@@ -1569,6 +1572,8 @@ def linearize(fpa, rows_win, scene_etas, spec: StateSpec, spectrum_jac,
                 K[:, col_idx] = (D * u[None, :] ** int(m.group(1))).ravel()
             elif p.name == ILS_SCALE:
                 K[:, col_idx] = Dsig * sigma0
+            elif p.name == STRAY_AMP:
+                K[:, col_idx] = Dstray
             else:                                  # zlo: value = x (absolute); y += x * zlo_ref
                 if not np.isfinite(zlo_ref):
                     raise ValueError("a free zlo row needs instrument_ref={'zlo_ref': ...}")

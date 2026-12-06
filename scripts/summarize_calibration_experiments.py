@@ -22,7 +22,7 @@ exec(_src, _ns)
 collect, FIELDS = _ns["collect"], _ns["FIELDS"]
 D = REPO / "results/realistic_prior/multiband"
 GASES = ["co2_ppm", "ch4_ppb", "co_ppb", "p_surface_hpa", "t_offset_k"]
-INST_RE = re.compile(r"^(disp_a\d+|ils_scale|zlo)_(.+)$")
+INST_RE = re.compile(r"^(disp_a\d+|ils_scale|zlo|stray_amp)_(.+)$")
 
 
 def baseline(tag, tile_file):

@@ -26,21 +26,25 @@ from .joint_state import ParamSpec, StateSpec
 DISP_RE = re.compile(r"^disp_a(\d+)$")
 ILS_SCALE = "ils_scale"
 ZLO = "zlo"
+STRAY_AMP = "stray_amp"
 #: default prior sigmas: dispersion [cm-1] per coefficient, ILS width scale [-], zero offset [fraction of signal]
-DEFAULT_SIGMAS = {"disp": 0.2, ILS_SCALE: 0.05, ZLO: 0.01}
+DEFAULT_SIGMAS = {"disp": 0.2, ILS_SCALE: 0.05, ZLO: 0.01, STRAY_AMP: 1.0}
 
 
 def is_instrument_base(name: str) -> bool:
-    return bool(DISP_RE.match(name)) or name in (ILS_SCALE, ZLO)
+    return bool(DISP_RE.match(name)) or name in (ILS_SCALE, ZLO, STRAY_AMP)
 
 
-def instrument_bases(disp_order: int = -1, ils_scale: bool = False, zlo: bool = False) -> list:
+def instrument_bases(disp_order: int = -1, ils_scale: bool = False, zlo: bool = False,
+                     stray_amp: bool = False) -> list:
     """Base row names for a configuration: dispersion coefficients a_0..a_{disp_order} (none for -1)."""
     out = [f"disp_a{k}" for k in range(disp_order + 1)]
     if ils_scale:
         out.append(ILS_SCALE)
     if zlo:
         out.append(ZLO)
+    if stray_amp:
+        out.append(STRAY_AMP)
     return out
 
 
@@ -57,6 +61,8 @@ def make_instrument_rows(labels, bases, sigmas: dict | None = None) -> list:
                 prior, sigma, bounds = 1.0, sig[ILS_SCALE], (0.5, 2.0)
             elif base == ZLO:
                 prior, sigma, bounds = 0.0, sig[ZLO], None
+            elif base == STRAY_AMP:     # amplitude of the measured scattered-light kernel (needs a stray model)
+                prior, sigma, bounds = 1.0, sig[STRAY_AMP], (-1.0, 10.0)
             else:
                 raise ValueError(f"unknown instrument row {base!r}")
             rows.append(ParamSpec(name=f"{base}_{label}", positions=np.zeros(1), prior=np.array([prior]),
@@ -68,7 +74,7 @@ def make_instrument_rows(labels, bases, sigmas: dict | None = None) -> list:
 def instrument_from_values(vals: dict | None, fixed: dict | None = None) -> dict:
     """The `gd_render.predict_neighborhood` instrument dict (+ ``zlo``) from a band VIEW's instrument
     values ``{base: array}``. Missing rows take `fixed` (e.g. a truth perturbation) or nominal values."""
-    out = {"disp": (), "ils_scale": 1.0, "zlo": 0.0}
+    out = {"disp": (), "ils_scale": 1.0, "zlo": 0.0, "stray_amp": 1.0}
     if fixed:
         out.update({k: v for k, v in fixed.items() if k in out})
         if fixed.get("stray") is not None:      # truth-only stray light (gd_render.predict_neighborhood)
@@ -86,6 +92,8 @@ def instrument_from_values(vals: dict | None, fixed: dict | None = None) -> dict
         out["ils_scale"] = float(np.ravel(vals[ILS_SCALE])[0])
     if ZLO in vals:
         out["zlo"] = float(np.ravel(vals[ZLO])[0])
+    if STRAY_AMP in vals:
+        out["stray_amp"] = float(np.ravel(vals[STRAY_AMP])[0])
     out["disp"] = tuple(float(a) for a in np.atleast_1d(out["disp"]))
     return out
 

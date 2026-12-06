@@ -263,7 +263,8 @@ def scaled_ils(ils: ILS, scale: float) -> ILS:
 
 
 _CONVOLVE_BY_MODE = {"value": _diagonal_ils_convolve, "dnu": _diagonal_ils_convolve_dnu,
-                     "dsig": _diagonal_ils_convolve_dsig}
+                     "dsig": _diagonal_ils_convolve_dsig,
+                     "dstray": _diagonal_ils_convolve}   # dstray: see predict_neighborhood (needs instrument['stray'])
 
 
 # -- globals populated in image() before the Pool is forked, so every worker
@@ -465,22 +466,42 @@ def predict_neighborhood(
     ils = scaled_ils(ils, float(instrument.get("ils_scale", 1.0)))
     convolve = _CONVOLVE_BY_MODE[mode]
     stray = instrument.get("stray")
+    if stray is None and mode == "dstray":
+        raise ValueError("mode='dstray' needs instrument['stray'] (the scattered-light kernel)")
     if stray is not None:
-        # 2026-12-05, truth only: echelle stray light (geocarb_gert.stray_light) added to the exact
-        # per-pixel core convolution -- core_frac * core(S_j) + scattered light of the row's mean
-        # spectrum (the scattered light varies slowly along the slit, so one spectrum per row is used)
-        if mode != "value" or active_fn is not None:
-            raise NotImplementedError("stray light is a truth-rendering option (mode='value', no active_fn)")
+        # 2026-12-05: echelle stray light (geocarb_gert.stray_light) with amplitude a = instrument['stray_amp']
+        # (default 1): pixel = (1 - a*(1 - core_frac)) * core(S_j) + a * scattered(S_row). a = 1 is the
+        # kernel as measured (the truth rendering), a = 0 the plain Gaussian; the image is linear in a.
+        # The core is the exact per-pixel convolution; the scattered light is convolved from the row's
+        # mean spectrum (it varies slowly along the slit). With active_fn (a sparse Jacobian column) the
+        # core is evaluated at the active pixels only, while the scattered light -- of the row mean, which
+        # counts the skipped, exactly-zero pixels -- is added to EVERY pixel of the row (it spreads).
+        # Derivative modes: 'dnu' differentiates core and scattered light w.r.t. the sampling wavenumber;
+        # 'dsig' the core only (the scattered-light kernel does not depend on the core width); 'dstray'
+        # is d(image)/da.
         from . import stray_light as _sl
-        _core_convolve = convolve
+        a = float(instrument.get("stray_amp", 1.0))
+        _core_convolve = _CONVOLVE_BY_MODE["value" if mode == "dstray" else mode]
         _k = _sl.split_kernel(stray["params"], stray["dnu_per_px"], float(wn_hires[1] - wn_hires[0]))
+        w_core = 1.0 - (1.0 - _k[0]) * (1.0 if mode == "dstray" else a)
+        if mode == "dstray":
+            w_core = -(1.0 - _k[0])
+
+        _w_broad = 0.0 if mode == "dsig" else (1.0 if mode == "dstray" else a)
+
+        def _broad(wn, S, nu):
+            if _w_broad == 0.0:
+                return 0.0
+            return _w_broad * _sl.broad_light(wn, np.asarray(S, float).sum(axis=0) / N_PX, nu, *_k,
+                                              dnu_per_px=stray["dnu_per_px"],
+                                              filter_extra_px=stray.get("filter_extra_px", 0.0),
+                                              deriv=(mode == "dnu"))
+
+        def _core(wn, S, nu, ils_):
+            return w_core * _core_convolve(wn, np.asarray(S, float), nu, ils_)
 
         def convolve(wn, S, nu, ils_):
-            S = np.asarray(S, float)
-            core = _core_convolve(wn, S, nu, ils_)
-            broad = _sl.broad_light(wn, S.mean(axis=0), nu, *_k, dnu_per_px=stray["dnu_per_px"],
-                                    filter_extra_px=stray.get("filter_extra_px", 0.0))
-            return _k[0] * core + broad
+            return _core(wn, S, nu, ils_) + _broad(wn, S, nu)
     rows = np.asarray(rows, dtype=int)
     row_lo, row_hi = int(rows.min()) - pad, int(rows.max()) + pad
     rows_padded = np.arange(max(0, row_lo), min(N_PX, row_hi + 1))
@@ -508,7 +529,11 @@ def predict_neighborhood(
                 if not m.any():
                     continue                     # exactly zero row (A_pad was zero-initialised)
                 S_sub = np.asarray(radiance(eta_row_lo[m], eta_row_hi[m]), dtype=float)
-                A_pad[k, m] = convolve(wn_hires, S_sub, nu_row[m], ils)
+                if stray is None:
+                    A_pad[k, m] = convolve(wn_hires, S_sub, nu_row[m], ils)
+                else:                            # core at the active pixels, scattered light on the whole row
+                    A_pad[k, m] = _core(wn_hires, S_sub, nu_row[m], ils)
+                    A_pad[k] += _broad(wn_hires, S_sub, nu_row)
                 continue
             S_row = np.asarray(radiance(eta_row_lo, eta_row_hi), dtype=float)
         else:

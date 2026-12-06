@@ -25,6 +25,9 @@ def main():
     ap.add_argument("--dispersion-order", type=int, default=-1)
     ap.add_argument("--ils-scale", action="store_true")
     ap.add_argument("--zero-offset", action="store_true")
+    ap.add_argument("--retrieval-stray", default=None, help="stray-light parameter file for the retrieval's forward model")
+    ap.add_argument("--retrieval-stray-filter-px", type=float, default=0.0)
+    ap.add_argument("--stray-amp", action="store_true", help="free per-band stray-light amplitude (needs --retrieval-stray)")
     ap.add_argument("--inst-point", default=None,
                     help="evaluate at a non-nominal instrument state, e.g. 'disp_a0=0.05,disp_a1=-0.03,ils_scale=1.04,zlo=0.004' "
                          "(applied to every band's free instrument rows)")
@@ -46,7 +49,8 @@ def main():
         rows = dict(tiles[a.tile].rows)
     print(f"rows {rows}", flush=True)
     from geocarb_gert.instrument_state import instrument_bases
-    inst_bases = instrument_bases(a.dispersion_order, a.ils_scale, a.zero_offset)
+    inst_bases = instrument_bases(a.dispersion_order, a.ils_scale, a.zero_offset, stray_amp=a.stray_amp)
+    rstray = gmw.load_truth_stray(a.retrieval_stray, 764.0, a.retrieval_stray_filter_px) if a.retrieval_stray else None
     point = {}
     if a.inst_point:
         for tok in a.inst_point.split(","):
@@ -100,7 +104,8 @@ def main():
     ok = gmw.solve_window_multiband(rows, a.free.split(","), g_ratio=a.g_ratio, anchor_mode="cover",
                                     anchor_workers=a.anchor_workers, hook=hook, verbose=False,
                                     solver=(a.solver or ("xrtm" if a.aerosol else "single_scatter")),
-                                    prior_fields=a.prior_fields, aerosol=a.aerosol, instrument_bases=inst_bases)
+                                    prior_fields=a.prior_fields, aerosol=a.aerosol, instrument_bases=inst_bases,
+                                    retrieval_stray=rstray)
     sys.exit(0 if ok else 1)
 
 

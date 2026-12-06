@@ -33,6 +33,30 @@ ERRORS = {"combined": "disp_a0=0.05,disp_a1=0.02,ils_scale=1.03,zlo=0.005",
           "shift": "disp_a0=0.05", "stretch": "disp_a1=0.02", "ilsw": "ils_scale=1.03", "offset": "zlo=0.005"}
 
 import sys
+if "--exp4" in sys.argv:
+    # Experiment 4 (2026-12-05): retrieve a per-band amplitude of a stray-light kernel in the retrieval's own
+    # forward model (--retrieval-stray + --stray-amp, prior 1, sigma 3). Kernel shape correct (the truth's) or
+    # deliberately wrong (half-strength ghosts, steeper narrower symmetric tail: 3.5x less scattered energy).
+    # Truths: nominal (no stray light) and experiment 3's two stray-light truths. Keystone tiles only.
+    STRAY, WRONG = "input/private/stray_light_fpa0.yml", "input/private/stray_light_fpa0_wrongshape.yml"
+    AMP = "--stray-amp --stray-amp-sigma 3"
+    lines = []
+    for truth, fx, cases in (("nominal", 0, (("Damp", STRAY, RETR["D"]),)),
+                             ("stray0", 0, (("Damp", STRAY, RETR["D"]), ("Dampwrong", WRONG, RETR["D"]), ("Aamp", STRAY, ""))),
+                             ("stray400", 400, (("Damp", STRAY, RETR["D"]), ("Dampwrong", WRONG, RETR["D"]), ("Aamp", STRAY, ""),
+                                                # baselines again: the off-chip level changed from the 98th percentile
+                                                # to the band-edge mean (linear), so experiment 3's +400 px truth moved
+                                                ("D", None, RETR["D"]), ("A", None, "")))):
+        for cfg, kern, retr in cases:
+            for kt in KS_TILES:
+                tr = "" if truth == "nominal" else f"--truth-stray {STRAY}"
+                amp = f"{AMP} --retrieval-stray {kern}" if kern else ""
+                args = " ".join(x for x in (COMMON, GEOM["ks"].format(t=kt), retr, amp,
+                                            f"--truth-stray-filter-px {fx}", tr) if x)
+                lines.append(f"exp4_{truth}_{cfg}_ks{kt:02d}\t{args}")
+    Path("slurm_out/calexp4_tasks.tsv").write_text("\n".join(lines) + "\n")
+    print(f"{len(lines)} tasks -> slurm_out/calexp4_tasks.tsv")
+    sys.exit()
 if "--exp3" in sys.argv:
     STRAY = "input/private/stray_light_fpa0.yml"
     lines = []

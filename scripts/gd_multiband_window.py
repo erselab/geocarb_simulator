@@ -114,7 +114,7 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                            bin_centers_override=None, noise_seed=None, truth_cloud=None, lm_fast=True, diagnostics=False,
                            height_param="absolute", amplitude_param="linear", perturb_aerosol_prior=None,
                            albedo_grid="anchors", albedo_corr_km=None, instrument_bases=(),
-                           instrument_sigmas=None, truth_instrument=None, truth_stray=None):
+                           instrument_sigmas=None, truth_instrument=None, truth_stray=None, retrieval_stray=None):
     """Joint hi-res solve of one window.
 
     rows_by_fpa : {fpa: (row_lo, row_hi)}; the FIRST entry is the reference band (sets G).
@@ -299,14 +299,17 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
     try:
         for i, f in enumerate(fpas):
             b, view = B[f], mb.view(i)
+            # 2026-12-05: the retrieval's own stray-light model (shape fixed; amplitude a free 'stray_amp' row,
+            # or fixed at 1 when that row is not retrieved)
+            fixed_r = None if retrieval_stray is None else {"stray": stray_for_band(f, retrieval_stray)}
             forwards.append(build_forward_state(f, b["rows"], anchor_etas, view, b["spectrum"], b["wn_hires"],
                                                 b["ils"], pad=retrieval_pad, state_interp=state_interp,
                                                 n_workers=anchor_workers, spatial_psf_fwhm_px=psf_fwhm_px,
-                                                instrument_ref=instrument_ref[f]))
+                                                instrument_ref=instrument_ref[f], fixed_instrument=fixed_r))
             holder = [jac.LinearizePool(anchor_workers, b["spectrum_jac"]) if anchor_workers > 1 else None]
             pools.append(holder)
 
-            def lin(x, f=f, b=b, view=view, holder=holder):
+            def lin(x, f=f, b=b, view=view, holder=holder, fixed_r=fixed_r):
                 # 2026-09-21: sweep tile 11 (job 1945175_11) died with a PoolHangError -- one run_L stalled from
                 # the START of an iteration for the whole 3600 s guard, with no OOM (real memory ~40 GB of a
                 # 160 GB limit) and healthy sibling tasks. Cause unknown; the cheap mitigation is to rebuild that
@@ -317,7 +320,7 @@ def solve_window_multiband(rows_by_fpa: dict, free, *, inputs=None, prior_fields
                         return jac.linearize(f, b["rows"], anchor_etas, view, b["spectrum_jac"], b["wn_hires"],
                                              b["ils"], x, pad=gjr.PAD, state_interp=state_interp,
                                              n_workers=anchor_workers, pool=holder[0],
-                                             instrument_ref=instrument_ref[f])
+                                             instrument_ref=instrument_ref[f], fixed_instrument=fixed_r)
                     except jac.PoolHangError as e:
                         if holder[0] is None or attempt == 2:
                             raise
@@ -528,7 +531,15 @@ def main():
     ap.add_argument("--truth-stray-ref-nm", type=float, default=764.0, help="wavelength the parameter file describes")
     ap.add_argument("--truth-stray-filter-px", type=float, default=0.0,
                     help="order-sorting filter passband beyond each chip edge [reference-band px; scaled with the "
-                         "kernel]; light there enters at the continuum level")
+                         "kernel]; light there continues each side at the mean of the outermost 2%% of the band")
+    ap.add_argument("--retrieval-stray", default=None,
+                    help="stray-light parameter file for the RETRIEVAL's forward model (shape fixed, carried to every "
+                         "band like --truth-stray). Its amplitude is 1 unless --stray-amp retrieves it. Tag _rstray-<hash>")
+    ap.add_argument("--retrieval-stray-filter-px", type=float, default=None,
+                    help="filter passband the retrieval's stray model assumes [reference-band px] (default: as the truth)")
+    ap.add_argument("--stray-amp", action="store_true",
+                    help="retrieve a per-band amplitude of the retrieval's stray-light kernel (needs --retrieval-stray). Tag _stramp")
+    ap.add_argument("--stray-amp-sigma", type=float, default=None, help="prior sigma of the stray amplitude (default 1; prior 1)")
     ap.add_argument("--out", default=None, help="output pickle (default under results/realistic_prior/multiband/)")
     a = ap.parse_args()
     if a.no_keystone:
@@ -629,7 +640,9 @@ def main():
         + (f"_albcorr{a.albedo_corr_km:g}" if a.albedo_corr_km is not None else "") \
         + (f"_disp{a.dispersion_order}" if a.dispersion_order >= 0 else "") + ("_ilsw" if a.ils_scale else "") \
         + ("_zlo" if a.zero_offset else "") + (f"_tinst-{_short_hash(a.truth_instrument)}" if a.truth_instrument else "") \
-        + (f"_tstray-{_short_hash(f'{a.truth_stray}|{a.truth_stray_ref_nm}|{a.truth_stray_filter_px}')}" if a.truth_stray else "")
+        + (f"_tstray-{_short_hash(f'{a.truth_stray}|{a.truth_stray_ref_nm}|{a.truth_stray_filter_px}')}" if a.truth_stray else "") \
+        + (f"_rstray-{_short_hash(f'{a.retrieval_stray}|{a.truth_stray_ref_nm}|{a.retrieval_stray_filter_px}')}" if a.retrieval_stray else "") \
+        + ("_stramp" if a.stray_amp else "")
     def add_run_metadata(res):
         from geocarb_gert.aerosol_defaults import resolve_aerosol_type
         res["aerosol_type"] = resolve_aerosol_type() if a.aerosol else None
@@ -642,14 +655,18 @@ def main():
         res["instrument_cli"] = dict(dispersion_order=a.dispersion_order, ils_scale=a.ils_scale, zero_offset=a.zero_offset,
                                      disp_sigma=a.disp_sigma, ils_scale_sigma=a.ils_scale_sigma, zlo_sigma=a.zlo_sigma,
                                      truth_instrument=a.truth_instrument, truth_stray=a.truth_stray,
-                                     truth_stray_ref_nm=a.truth_stray_ref_nm, truth_stray_filter_px=a.truth_stray_filter_px)
+                                     truth_stray_ref_nm=a.truth_stray_ref_nm, truth_stray_filter_px=a.truth_stray_filter_px,
+                                     retrieval_stray=a.retrieval_stray, retrieval_stray_filter_px=a.retrieval_stray_filter_px,
+                                     stray_amp=a.stray_amp, stray_amp_sigma=a.stray_amp_sigma)
         res["geometry_config"] = str(a.geometry_config) if a.geometry_config else None
         res["geometry_tile"] = a.tile if a.geometry_config else None
         res["prior_form"] = a.prior_form or gjr._defaults.prior_form
         res["state_interp"] = a.state_interp or gjr._defaults.state_interp
         res["height_param"], res["amplitude_param"], res["perturb_aerosol_prior"] = a.height_param, a.amplitude_param, a.perturb_aerosol_prior
-    inst_bases = instrument_bases(a.dispersion_order, a.ils_scale, a.zero_offset)
-    inst_sigmas = {k: v for k, v in (("disp", a.disp_sigma), ("ils_scale", a.ils_scale_sigma), ("zlo", a.zlo_sigma))
+    if a.stray_amp and not a.retrieval_stray:
+        sys.exit("--stray-amp needs --retrieval-stray (the kernel whose amplitude is retrieved)")
+    inst_bases = instrument_bases(a.dispersion_order, a.ils_scale, a.zero_offset, stray_amp=a.stray_amp)
+    inst_sigmas = {k: v for k, v in (("disp", a.disp_sigma), ("ils_scale", a.ils_scale_sigma), ("zlo", a.zlo_sigma), ("stray_amp", a.stray_amp_sigma))
                    if v is not None}
     out = Path(a.out) if a.out else REPO / "results/realistic_prior/multiband" / f"{name}.pkl"
     if len(out.name) + len("_FAILED") > 255:
@@ -665,7 +682,11 @@ def main():
                                      instrument_bases=inst_bases, instrument_sigmas=inst_sigmas,
                                      truth_instrument=parse_instrument_override(a.truth_instrument),
                                      truth_stray=(load_truth_stray(a.truth_stray, a.truth_stray_ref_nm, a.truth_stray_filter_px)
-                                                  if a.truth_stray else None))
+                                                  if a.truth_stray else None),
+                                     retrieval_stray=(load_truth_stray(
+                                         a.retrieval_stray, a.truth_stray_ref_nm,
+                                         a.truth_stray_filter_px if a.retrieval_stray_filter_px is None else a.retrieval_stray_filter_px)
+                                                      if a.retrieval_stray else None))
     except Exception as exc:
         part = getattr(exc, "partial_result", None)
         if part is not None:
