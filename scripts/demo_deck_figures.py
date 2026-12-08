@@ -585,3 +585,83 @@ def fig_noiseless():
     fig.tight_layout()
     fig.savefig(OUT / "d14_noiseless_vs_noisy.png", dpi=140)
     plt.close(fig)
+
+
+def _kernel_files(prefix):
+    import re
+    labels = [l.split("\t")[0] for l in (REPO / "slurm_out/kernel_tasks.tsv").read_text().splitlines()]
+    out = {}
+    for i, lab in enumerate(labels):
+        if not lab.startswith(prefix):
+            continue
+        for log in REPO.glob(f"slurm_out/kern_*_{i}.out"):
+            m = re.search(r"^saved (\S+)$", log.read_text(), re.M)
+            if m:
+                out[lab] = Path(m.group(1))
+    return out
+
+
+def fig_kernel_sweep():
+    S = pickle.load(open(REPO / "results/summary/kernel_sweep_summary.pkl", "rb"))
+    order = [("control", "unchanged (control)"), ("asym1.5", "tail asymmetry 1.25 → 1.5"), ("g0.5", "ghosts × 0.5"),
+             ("w2", "tail width × 2"), ("w0.5", "tail width × 0.5"), ("asym1.0", "tail asymmetry 1.25 → 1.0"),
+             ("p0.8", "tail power × 0.8"), ("g2", "ghosts × 2"), ("p1.2", "tail power × 1.2"), ("p1.5", "tail power × 1.5")]
+    y = np.arange(len(order))[::-1]
+    fig, (a0, a1, a2) = plt.subplots(1, 3, figsize=(15, 5.2), gridspec_kw={"width_ratios": [1.5, 1, 1]})
+    rm = [S[k]["rmse"] for k, _ in order]
+    mean = [S[k]["mean"] for k, _ in order]
+    a0.barh(y, rm, color=[GREY if k == "control" else BLUE for k, _ in order], height=0.6)
+    a0.axvline(S["control"]["rmse"], color="0.3", lw=0.8, ls=":")
+    for yi, v in zip(y, rm):
+        a0.text(v + 0.03, yi, f"{v:.2f}", va="center", fontsize=9)
+    a0.set_yticks(y, [n for _, n in order], fontsize=9.5)
+    a0.set_xlabel("XCO2 RMSE per node [ppm] (dotted: correct kernel)")
+    a0.set_title("Error from one wrong kernel parameter", fontsize=11)
+    a1.barh(y, mean, color=ORANGE, height=0.6)
+    a1.axvline(0, color="0.3", lw=0.8)
+    a1.set_yticks(y, [])
+    a1.set_xlabel("XCO2 mean error [ppm]")
+    a1.set_title("Mostly a one-signed bias", fontsize=11)
+    a2.barh(y, [S[k]["res"] / S["control"]["res"] for k, _ in order], color=GREY, height=0.6)
+    a2.axvline(1, color="0.3", lw=0.8, ls=":")
+    a2.set_xlim(0.95, 1.15)
+    a2.set_yticks(y, [])
+    a2.set_xlabel("O2 A residual ÷ correct-kernel residual")
+    a2.set_title("…that the fit residual barely shows", fontsize=11)
+    fig.suptitle("Kernel-shape sweep (5 keystone windows, stray light with off-detector light, amplitude retrieved): "
+                 "tail power and ghost amplitude matter most", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(OUT / "d15_kernel_sweep.png", dpi=150)
+    plt.close(fig)
+
+
+def fig_wrong_slit():
+    fields = [("co2_ppm", "XCO2 error [ppm]", 1.0), ("p_surface_hpa", "Surface pressure error [hPa]", 1.0)]
+    D_ = _profiles_from(_demo_files("demo_stray400_D_").values(), fields)
+    W_ = _profiles_from(_kernel_files("kern_wrong_").values(), fields)
+    A_ = _profiles_from(_demo_files("demo_stray400_Damp_").values(), fields)
+    amp = []
+    for fn in _kernel_files("kern_wrong_").values():
+        d = pickle.load(open(fn, "rb"))
+        amp.append((np.mean(d["bin_centers"]) * HALF, float(np.ravel(d["joint"]["params"]["stray_amp_O2_A"]["values"])[0])))
+    amp = np.array(sorted(amp))
+    fig, axs = plt.subplots(3, 1, figsize=(15, 9.5), sharex=True, gridspec_kw={"height_ratios": [1, 1, 0.6]})
+    for ax, (f, lab, sc) in zip(axs, fields):
+        for d, col, name in ((D_, ORANGE, "calibration terms only"), (W_, "#7a3fb0", "+ amplitude, wrong kernel"),
+                             (A_, BLUE, "+ amplitude, correct kernel")):
+            e = d[f]["post"] - d[f]["truth"]
+            ax.plot(d[f]["x"], sc * e, color=col, lw=0.9, label=f"{name} (RMSE {np.sqrt(np.mean(e ** 2)):.2f})")
+        ax.axhline(0, color="0.3", lw=0.6)
+        lim = 4 * np.sqrt(np.mean((W_[f]["post"] - W_[f]["truth"]) ** 2))
+        ax.set_ylim(-lim, lim)
+        ax.set_ylabel(lab)
+        ax.legend(frameon=False, fontsize=9, ncol=3, loc="upper left")
+    axs[2].plot(amp[:, 0], amp[:, 1], "o-", color="#7a3fb0", ms=3, lw=0.9)
+    axs[2].axhline(1, color="0.3", lw=0.6, ls=":")
+    axs[2].set_ylabel("O2 A amplitude\n(wrong kernel)")
+    axs[2].set_xlabel("distance along the slit [km]")
+    fig.suptitle("Whole slit, wrong kernel shape: no failures, but 3 ppm RMSE and an amplitude that wanders along the slit "
+                 "(orange clipped)", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(OUT / "d16_wrong_kernel_whole_slit.png", dpi=140)
+    plt.close(fig)

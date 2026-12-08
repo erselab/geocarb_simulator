@@ -11,6 +11,7 @@ what do they cost, and do they absorb calibration errors? Three experiments, all
 | 3 | echelle stray light (ghosts + tail) added (`--truth-stray`) | terms off and on | can the terms absorb an error outside their form? |
 | 4 | as 3 (and nominal) | + a retrieved stray-light amplitude, correct or wrong kernel shape | does modelling the stray light remove what the terms leave? |
 | 5 | stray light, nominal, noise ensemble, noiseless | whole slit and 10 noise draws | do the five-window results hold, and is σ honest? |
+| 6 | stray light (+400 px) | amplitude with a wrong or one-parameter-perturbed kernel | how well must the kernel shape be known? |
 
 Experiments 1 and 2 are identical-twin tests: the injected error has exactly the form the terms
 retrieve. Experiment 3 is not.
@@ -260,8 +261,38 @@ window means. Figures in `plots/deck/` (`scripts/demo_deck_figures.py`).
 | Calibration terms (D) on the nominal instrument, whole slit | posterior σ ×1.03 (CO2), ×1.05 (CH4), ×1.015 (surface pressure) median; terms within 0.3×10⁻³ cm⁻¹, 0.1%, 0.1% of truth |
 
 **Lesson:** a window mean can look fine while every node is wrong; report node-level RMSE alongside.
-Kernel-shape tests (wrong kernel over the whole slit, one-parameter shape sweep) are running as
-`slurm_out/kernel_tasks.tsv`.
+
+## Experiment 6: how well must the stray-light kernel shape be known?
+
+83 runs (`--kernel`; job 2688299 on atmos, 2688300 on atmos2). Truth: the fitted FPA0 kernel with
+400 px off-chip light, keystone. Retrieval: calibration terms + stray-light amplitude, with (a) the
+wrong-shape kernel over the whole slit and (b) one parameter of the fitted kernel changed at a time
+(`input/stray_light/sweep/`) on the five keystone tiles. Summary in
+`results/summary/kernel_sweep_summary.pkl`; figures `plots/deck/d15_kernel_sweep.png`,
+`d16_wrong_kernel_whole_slit.png`.
+
+| Retrieval kernel | CO2 RMSE per node (ppm) | CO2 mean | Worst tile | Surface pressure (hPa) | CH4 (ppb) | O2A amplitude | O2A residual ÷ correct |
+|---|---|---|---|---|---|---|---|
+| unchanged (control) | 0.17 | −0.03 | 0.22 | 0.14 | 2.0 | 1.00 | 1.00 |
+| tail asymmetry 1.25 → 1.5 | 0.35 | +0.30 | 0.44 | 0.47 | 2.1 | 0.90 | 1.02 |
+| ghosts × 0.5 | 0.42 | +0.34 | 0.53 | 0.55 | 2.3 | 1.07 | 1.01 |
+| tail width × 2 | 0.47 | +0.33 | 0.63 | 0.61 | 2.5 | 0.78 | 1.01 |
+| tail width × 0.5 | 0.51 | −0.36 | 0.59 | 0.66 | 2.4 | 1.31 | 1.01 |
+| tail asymmetry 1.25 → 1.0 | 0.52 | −0.45 | 0.64 | 0.73 | 3.1 | 1.09 | 1.03 |
+| tail power × 0.8 | 0.72 | +0.04 | 1.01 | 0.93 | 3.7 | 0.85 | 1.04 |
+| ghosts × 2 | 0.77 | −0.62 | 0.89 | 1.04 | 2.8 | 0.87 | 1.02 |
+| tail power × 1.2 | 0.81 | −0.20 | 1.09 | 1.08 | 3.2 | 1.13 | 1.02 |
+| tail power × 1.5 | 1.95 | −0.53 | 3.26 | 2.66 | 7.0 | 1.27 | 1.10 |
+| wrong kernel, whole slit (33) | 3.00 | −0.61 | 8.94 | 3.89 | 9.3 | 2.1 ± 0.5 | 1.20 |
+
+- Every single-parameter error tested exceeds the 0.17 ppm noise level; the errors are mostly one-signed
+  biases within a tile, and the fit residual rises by at most 10%, so the shape cannot be found from the
+  fit and must be characterized.
+- First tolerances for ≤ 0.2 ppm added CO2 error (interpolated): tail power ~5%, ghost amplitudes ~20%,
+  tail asymmetry ~±0.1, tail width ~35%.
+- Wrong kernel over the whole slit: 3 ppm RMSE, 6 of 33 windows above 3 ppm (worst 8.9), no failures.
+  The retrieved amplitude wanders along the slit (2.1 ± 0.5), highest (3.6) in windows 23 and 25, the two
+  that fail with the calibration terms only: a varying amplitude is the visible sign of a wrong kernel.
 
 ## Reproducing
 
@@ -288,7 +319,8 @@ python scripts/demo_deck_figures.py setup keystone            # plus fig_* funct
 ```
 
 Runs used here: experiments 1–2 job 2653338, experiment 3 job 2657175, experiment 4 job 2660571,
-experiment 5 jobs 2681093 (atmos) and 2681113 (atmos2, 110 GB per task).
+experiment 5 jobs 2681093 (atmos) and 2681113 (atmos2, 110 GB per task), experiment 6 jobs 2688299 and
+2688300 (`--kernel`).
 
 ## Next steps
 
