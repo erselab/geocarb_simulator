@@ -1,0 +1,18 @@
+core_fwhm_px: 2.68
+core_broadening: 1.0
+slit_width_px: 2.0
+ghost_spacing_px: 23.5
+ghost_amps:
+- 0.0017
+- 0.00015
+- 0.0001
+tail_amp: 0.0006284033830959304
+tail_width_px: 20.363809900709736
+tail_power: 0.5894368742468934
+tail_asym: 1.2491822037654348
+tail_extent_px: 2048.0
+tail_rolloff_px: 300.0
+filter_halfwidth_extra_px: 0.0
+short_wl_negative: true
+source: 'kernel-shape sweep ''w2'' from the fitted FPA0 kernel: {''tail_width_px'':
+  20.363809900709736}'

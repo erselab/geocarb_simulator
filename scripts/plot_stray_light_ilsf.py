@@ -78,7 +78,7 @@ def main():
     az.set_xlabel("wavelength offset [nm]")
     az.set_title("Core and Rowland ghosts")
     az.grid(alpha=0.25, which="both", lw=0.5)
-    fig.text(0.01, 0.01, f"FPA0 PSF from EPT laser-spot data, convolved with a {p0.slit_width_px:g}-px slit top hat; other bands carried from {a.ref_nm:.0f} nm "
+    fig.text(0.01, 0.01, f"FPA0 PSF from point-source characterization, convolved with a {p0.slit_width_px:g}-px slit top hat; other bands carried from {a.ref_nm:.0f} nm "
              "by echelle scaling (ghost spacing ∝ λ, scattered energy ∝ λ⁻²) — extrapolated, not measured.",
              fontsize=8, color="0.35")
     fig.tight_layout(rect=(0, 0.03, 1, 1))
