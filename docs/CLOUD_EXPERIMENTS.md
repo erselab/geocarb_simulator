@@ -155,3 +155,67 @@ instantaneous features on a 0.05° grid, the saved model; right panel ABI 6 km s
 the day fading over 3 h. The gridded features were checked against `oco3_abi_matchups.scan_features` on the same scan at
 3000 points: identical to 6e-8. The model follows the day's clouds and is 3-11 pts below ABI's 6 km clear fraction
 (domain mean), mostly at cloud edges.
+
+Animations for other seasons (same script, GOES-16-only models, before E10): `--start 2023-01-06`, `2023-04-02`,
+`2022-10-07` -> `plots/clouds/anim_inst_abp12_<start>_3d.gif`. Frames are now computed in parallel (`--workers`) and the
+cloud-distance feature uses an exact fast algorithm (`abi_inst_features.cloud_distance`, identical to the brute-force
+version on test scans); ~90 s per 3-day animation instead of ~11 min.
+
+## E9. Clear scenes and SNR for every GeoCarb-size land footprint at every ABI scan (no scan schedule)
+
+`scripts/clouds/geocarb_clear_snr_grid.py --date D [--footprints]` (`submit_geocarb_snr.sbatch`): every land cell
+(MODIS water < 10 %) of a 0.05 deg grid in 35 S-20 N, 85-30 W, at every 10-min ABI full-disk scan with SZA < 80, viewed
+from 85 W. Shared ABI features: `scripts/clouds/abi_inst_features.py` (validated identical to the matchup features).
+- P(clear): saved E7/E10 models (abp12, abp10).
+- SNR per band: I = F_sun cos(SZA) A exp(-m tau)/pi, sigma = sqrt(N0^2 + N1 I); F_sun band means of gert solar.h5
+  (O2A 1220, WCO2 240, SCO2 103, CH4CO 66 W m-2 um-1); A = MODIS black-sky albedo b2/b6/b7/b7, gap-filled (nearest valid
+  8-day sample within 32 d, then nearest cell); m = 1/cos SZA + 1/cos VZA; tau = MERRA-2 AOD550 x (lambda/0.55)^-alpha;
+  N0, N1 from `input/geocarb_instrument.yml`.
+- Outputs: `results/clouds/geocarb_snr/grid85W_<date>.nc` (0.25 deg sums by UTC and local hour), with `--footprints`
+  `footprints85W_<date>.parquet` (every footprint-scan with P >= 0.01: P, SNR, geometry, AOD, model XCO2).
+- `summarize_geocarb_snr.py` -> `summary_grid.nc` (season x hour maps, regional hourly series, SNR histograms) and
+  `plots/clouds/geocarb_grid_{utc_maps,lst_maps,lst_maps_snr,hourly,snr}.png`; `plot_geocarb_snr_day.py` -> per-day SNR
+  maps (SNR drawn where mean P >= 0.1).
+- 2022 run: one week per season (Jan 10, Apr 11, Jul 11, Oct 10, +6 d). Clear fraction peaks 08-10 LST in every region
+  and season and drops 2-5x by 13-15 LST (e.g. Eastern Amazon JJA 64 % -> 22 %); requiring strong-CO2 SNR >= 100 removes
+  mostly early-morning / late-afternoon scenes. A P >= 0.5 threshold reproduces the expected clear count (sum P) to 4 %.
+
+## E10. GOES-19 transfer and retraining with a satellite indicator
+
+GOES-East changed from GOES-16 to GOES-19 on 2025-04-07; `abi_inst_features.sat_for` picks the bucket by date. OCO-3
+ABP + Lite and OCO-3/GOES-19 matchups for Feb-Sep 2026 (467,693 windows, 222 days). `eval_goes19_transfer.py` ->
+`plots/clouds/goes19_transfer.png`, `results/clouds/predictor/goes19_transfer.json`: the GOES-16-trained models keep
+their discrimination on GOES-19 (AUC 0.956-0.963, as in the GOES-16 period transfer) but under-predict clear scenes by
+~3 pts (forest 2-6 pts): GOES-19's mask flags more cloud (raw 6 km all-clear 21-38 % vs 25-42 %). Retrained on GOES-16 +
+GOES-19 with a `goes19` input (2.18 M windows, 38 months), day-grouped CV (`--features inst`, tag `_g16g19`):
+abp12 GOES-16 obs/pred 29.4/29.5 %, GOES-19 28.5/28.3 % (AUC 0.963); clear12 17.7/17.7 %, 16.9/16.6 %. These are now the
+default saved models; the GOES-16-only models are kept as `window_inst_<target>_g16only.joblib` (used for the 2022 E9
+run and the E8 animations).
+
+## E11. Footprint size: 2, 3, 4 km models (in progress)
+
+`oco3_abi_matchups.py --shapes 2x2,1x2,1x1` builds several OCO-3 window sizes in one pass (frames x footprints:
+1x1 single sounding ~2.3 x 1.7 km, 1x2 ~2.3 x 3.4 km, 2x2 ~4.6 x 3.4 km, 3x4 ~6.9 x 6.8 km), files
+`windows_<shape>_<month>.parquet`, 38 months. Targets abp_all / clear_all (every sounding of the window A-band clear /
+and selected). `prototype_window_predictor.py --shape S --target abp_all`, `fit_window_model.py --shape S` ->
+`window_inst_<target>_<shape>.joblib`. Test month 2023-11: all-clear 36.6 % (1x1), 34.6 % (1x2), 32.5 % (2x2).
+
+## E12. Model CO2 / CH4 truth and column averaging
+
+`scripts/clouds/geos_carb.py --date D --product {vPRE,vNRT}` (`submit_geos_carb.sbatch`), `sample_model_xco2.py`
+(attaches xco2_<product>, xch4_<product> to the footprint files, linear in time, bilinear in space).
+- GEOS carbon vPRE (0.25 deg, 3-hourly, 2015-2025): CO2 and CO2SIM only, no CH4, no humidity. vNRT (0.125 deg,
+  3-hourly, Feb-Sep 2026): CO2, CH4, CO (assimilated and SIM), QW; 4.2 GB files read by HTTP range requests (~13 GB/day,
+  NCCS throughput ~1.5-2 MB/s per task). Other collections (daily COG / slv XCO2, co2m-rip hourly columns + emissions for
+  2025-03-01..07, MiCASA fluxes 2001-2024, cosamples) listed in the session notes; GEOS FP co2cl is ~10 ppm high and
+  uncorrelated with vPRE (r = 0.05), not used as truth.
+- GEOS 72-level layer coefficients (delp = dak + dbk PS) fitted exactly from GEOS FP delp/ps:
+  `scripts/clouds/geos72_dak_dbk.txt` (max residual 1.2 Pa).
+- Dry-air weights for vPRE use GEOS FP inst3_3d_asm_Nv qv (MERRA-2 OPeNDAP returned 410 Gone). Check against GMAO's own
+  daily dry-air XCO2 (`validate_vpre_columns.py`, 2022-07-12): dry-air bias 0.000 / RMS 0.002 ppm, total-air RMS
+  0.003 ppm; dry - total within -0.004..+0.003 ppm. Because the model mole fractions are dry, humidity only enters the
+  vertical weights and the effect is negligible; wet mole fractions (x_dry (1 - q)) would instead create ppm-level
+  water-vapour-correlated gradients. The provisional total-air 2022 files are kept in
+  `results/clouds/geoscarb/totalair_provisional/`.
+- 2026 runs (in progress): one week per month Feb-Sep (Feb 9, Mar-Aug 11, Sep 12, +6 d): vNRT extraction, gridded E9
+  run with the E10/E11 models, then sampling.

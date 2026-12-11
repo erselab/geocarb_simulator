@@ -32,31 +32,38 @@ PARAMS = dict(max_iter=400, learning_rate=0.08, max_leaf_nodes=63, min_samples_l
               random_state=0)
 
 
-def load_windows(inst_dir):
-    files = sorted(glob.glob(os.path.join(inst_dir, "windows_3x4_*.parquet")))
+def load_windows(inst_dir, shape="3x4"):
+    files = sorted(glob.glob(os.path.join(inst_dir, f"windows_{shape}_*.parquet")))
     W = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
     W = W[W.inst_all3.notna()].reset_index(drop=True)
     W["cos_sza"] = np.cos(np.radians(W.sza))
-    return W, [os.path.basename(f)[12:19] for f in files]
+    W["goes19"] = (W.tai93 >= (pd.Timestamp("2025-04-07 15:00") - pd.Timestamp("1993-01-01")).total_seconds()).astype(int)  # GOES-East = GOES-19 from 2025-04-07
+    if "n_sound" not in W:
+        W["n_sound"] = 12
+    return W, [os.path.basename(f)[-15:-8] for f in files]
 
 
 def features_of(W):
     return (["sza", "cos_sza", "lst", "month", "glint", "land_min"]
-            + [c for c in W if c.startswith(("modis_", "alb_", "sig_", "inst_")) and c != "inst_dt_min"])
+            + [c for c in W if c.startswith(("modis_", "alb_", "sig_", "inst_")) and c != "inst_dt_min"]
+            + (["goes19"] if W.goes19.nunique() > 1 else []))
 
 
 def target_of(W, target):
     ncol = "n_abp_clear" if target.startswith("abp") else "n_clear"
-    return (W[ncol] >= int(target[-2:])).astype(int).values
+    need = W.n_sound if target.endswith("_all") else int(target[-2:])
+    return (W[ncol] >= need).astype(int).values
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--targets", default="abp12,abp10,clear12,clear10")
+    ap.add_argument("--targets", default=None, help="default: abp12,abp10,clear12,clear10 for 3x4, else abp_all,clear_all")
+    ap.add_argument("--shape", default="3x4", help="window shape (frames x footprints) of the matchup files")
     ap.add_argument("--inst-dir", default="results/clouds/predictor/windows_inst")
     ap.add_argument("--out-dir", default="results/clouds/models")
     a = ap.parse_args()
-    W, months = load_windows(a.inst_dir)
+    W, months = load_windows(a.inst_dir, a.shape)
+    a.targets = a.targets or ("abp12,abp10,clear12,clear10" if a.shape == "3x4" else "abp_all,clear_all")
     feats = features_of(W)
     X = W[feats].astype(np.float32)
     h = hashlib.sha256(pd.util.hash_pandas_object(W[feats + ["n_abp_clear", "n_clear"]], index=False).values).hexdigest()
@@ -66,11 +73,12 @@ def main():
         y = target_of(W, target)
         m = HistGradientBoostingClassifier(**PARAMS, categorical_features=[feats.index("month")])
         m.fit(X, y)
-        meta = dict(target=target, features=feats, months=months, n_windows=int(len(W)), n_days=int(W.day.nunique()),
+        meta = dict(target=target, shape=a.shape, features=feats, months=months, n_windows=int(len(W)), n_days=int(W.day.nunique()),
+                    n_goes19=int(W.goes19.sum()),
                     clear_rate=float(y.mean()), params=PARAMS, n_iter=int(m.n_iter_), training_table_sha256=h,
                     sklearn=sklearn.__version__, numpy=np.__version__, python=platform.python_version(),
                     script=os.path.relpath(__file__), fitted=time.strftime("%Y-%m-%d %H:%M:%S"))
-        out = os.path.join(a.out_dir, f"window_inst_{target}.joblib")
+        out = os.path.join(a.out_dir, f"window_inst_{target}" + ("" if a.shape == "3x4" else f"_{a.shape}") + ".joblib")
         joblib.dump(dict(model=m, features=feats, target=target, meta=meta), out)
         json.dump(meta, open(out.replace(".joblib", ".json"), "w"), indent=1)
         print(f"wrote {out}: {len(W):,} windows, clear rate {y.mean():.3f}, {time.time() - t0:.0f} s", flush=True)

@@ -79,8 +79,9 @@ def pack_flexible(clear_win, ok_win):
     return taken
 
 
-def windows_of(df, sliding=False, packing=None):
-    """3-frame x 4-footprint windows with all 12 soundings present; one row per window.
+def windows_of(df, sliding=False, packing=None, shape=(3, 4)):
+    """shape = (frames, footprints) windows (default 3 x 4) with all soundings present; one row per window.
+    Footprints per window must divide 8 (1, 2, 4, 8). n_sound = frames x footprints.
 
     sliding=False: non-overlapping fixed grid (frames 3k..3k+2, footprints 1-4 / 5-8), an unbiased sample of
     'is a footprint at a given place clear'. sliding=True: every frame and footprint offset (overlapping, ~7x more,
@@ -89,13 +90,14 @@ def windows_of(df, sliding=False, packing=None):
     from numpy.lib.stride_tricks import sliding_window_view
     out = []
     for seg, fi in swaths(df):
-        nf = (fi.max() + 1) if sliding else (fi.max() + 1) // 3 * 3
-        if nf < 3:
+        fa, fc = shape
+        nf = (fi.max() + 1) if sliding else (fi.max() + 1) // fa * fa
+        if nf < fa:
             continue
         k = fi < nf
         seg, fi = seg[k], fi[k]
         fp = (seg.sounding_id.values % 10) - 1
-        nb = nf // 3
+        nb = nf // fa
 
         def full(v, fill=np.nan, dtype=float):
             g = np.full((nf, 8), fill, dtype)
@@ -105,10 +107,11 @@ def windows_of(df, sliding=False, packing=None):
         def grid(v, fill=np.nan, dtype=float):
             g = full(v, fill, dtype)
             if sliding:
-                return sliding_window_view(g, (3, 4)).reshape(-1, 12)  # (window, 12), start (f, c) row-major
-            return g[:nb * 3].reshape(nb, 3, 2, 4).transpose(0, 2, 1, 3).reshape(nb * 2, 12)
+                return sliding_window_view(g, (fa, fc)).reshape(-1, fa * fc)  # (window, n), start (f, c) row-major
+            return (g[:nb * fa].reshape(nb, fa, 8 // fc, fc).transpose(0, 2, 1, 3)
+                    .reshape(nb * (8 // fc), fa * fc))
 
-        if packing is not None:
+        if packing is not None and shape == (3, 4):
             P = full(np.ones(len(seg), bool), False, bool)
             C = full(seg.cclear.values, False, bool)
             okw = sliding_window_view(P, (3, 4)).all((2, 3))
@@ -140,6 +143,7 @@ def windows_of(df, sliding=False, packing=None):
         rec["day"] = grid(seg.day.values.astype(float))[present][:, 0].astype(int)
         rec["month"] = grid(seg.month.values.astype(float))[present][:, 0].astype(int)
         rec["glint"] = grid((seg["mode"].values == "GL").astype(float))[present][:, 0].astype(int)
+        rec["n_sound"] = np.full(present.sum(), fa * fc, np.int8)
         out.append(pd.DataFrame(rec))
     return pd.concat(out, ignore_index=True)
 
@@ -149,9 +153,11 @@ def main():
     ap.add_argument("--in-dir", default="results/clouds")
     ap.add_argument("--months", default=ALL_MONTHS)
     ap.add_argument("--land-min", type=float, default=90.0)
-    ap.add_argument("--target", default="clear12", choices=["clear12", "clear10", "abp12", "abp10"],
+    ap.add_argument("--shape", default="3x4", help="window shape of the --inst-dir files (frames x footprints)")
+    ap.add_argument("--target", default="clear12", choices=["clear12", "clear10", "abp12", "abp10", "abp_all", "clear_all"],
                     help="clear*: A-band clear AND selected for retrieval (operational screening, includes the "
-                         "IMAP-DOAS ratio tests); abp*: A-band clear only (cloud-only); 12 = all, 10 = >= 10 of 12")
+                         "IMAP-DOAS ratio tests); abp*: A-band clear only (cloud-only); 12 = all, 10 = >= 10 of 12; "
+                         "*_all: every sounding of the window (any --shape)")
     ap.add_argument("--ebf-min", type=float, default=70.0)
     ap.add_argument("--plot-dir", default="plots/clouds")
     ap.add_argument("--sliding", action="store_true", help="train on overlapping windows at every offset")
@@ -167,12 +173,14 @@ def main():
     cache = os.path.join(out_dir, f"windows_3x4{stag}_land{a.land_min:.0f}.parquet")
     pack_file = os.path.join(out_dir, f"windows_3x4_packing_land{a.land_min:.0f}.parquet")
     if a.inst_dir:
-        W = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(os.path.join(a.inst_dir, "windows_3x4_*.parquet")))],
+        W = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(os.path.join(a.inst_dir,
+                                                                             f"windows_{a.shape}_*.parquet")))],
                       ignore_index=True)
         n0 = len(W)
         W = W[W.inst_all3.notna()].reset_index(drop=True)
-        print(f"{len(W):,} of {n0:,} windows have a coincident ABI scan", flush=True)
-        stag = "_inst"
+        W["goes19"] = (W.tai93 >= (pd.Timestamp("2025-04-07 15:00") - pd.Timestamp("1993-01-01")).total_seconds()).astype(int)  # GOES-East = GOES-19 from 2025-04-07
+        print(f"{len(W):,} of {n0:,} windows have a coincident ABI scan ({W.goes19.sum():,} GOES-19)", flush=True)
+        stag = "_inst" + ("" if a.shape == "3x4" else f"_{a.shape}")
     elif os.path.exists(cache):
         W = pd.read_parquet(cache)
     else:
@@ -196,13 +204,16 @@ def main():
     W["region"] = region_of(W.lat.values, W.lon.values)
     W["cos_sza"] = np.cos(np.radians(W.sza))
     ncol = "n_abp_clear" if a.target.startswith("abp") else "n_clear"
-    W["y"] = (W[ncol] >= int(a.target[-2:])).astype(int)
+    nsound = W["n_sound"] if "n_sound" in W else 12
+    W["y"] = (W[ncol] >= (nsound if a.target.endswith("_all") else int(a.target[-2:]))).astype(int)
     print(f"{len(W):,} windows, {W.day.nunique()} days, {a.target} rate {W.y.mean():.3f}", flush=True)
 
     abi_pref = {"clim": ("abi",), "inst": ("inst_",), "both": ("abi", "inst_")}[a.features]
     feats = (["sza", "cos_sza", "lst", "month", "glint", "land_min"]
-             + [c for c in W if c.startswith(("modis_", "alb_", "sig_") + abi_pref) and c != "inst_dt_min"])
+             + [c for c in W if c.startswith(("modis_", "alb_", "sig_") + abi_pref) and c != "inst_dt_min"]
+             + (["goes19"] if "goes19" in W and W.goes19.nunique() > 1 else []))
     stag += "" if a.features == "clim" else f"_{a.features}"
+    stag += "_g16g19" if "goes19" in feats else ""
     X, y, g = W[feats].astype(np.float32), W.y.values, W.day.values
     pred = np.zeros(len(W))
     rng = np.random.default_rng(0)
@@ -232,6 +243,12 @@ def main():
     met = dict(target=a.target, n=int(len(W)), days=int(W.day.nunique()), rate=float(y.mean()), model=scores(pred),
                base_rate=scores(base), **{f"{abicol}_direct": scores(abi)})
     met["brier_skill_vs_base"] = 1 - met["model"]["brier"] / met["base_rate"]["brier"]
+    if "goes19" in W and W.goes19.nunique() > 1:
+        for sat, msk in (("goes16", W.goes19.values == 0), ("goes19", W.goes19.values == 1)):
+            ys, ps = y[msk], pred[msk]
+            met[sat] = dict(n=int(msk.sum()), days=int(W.day[msk].nunique()), auc=roc_auc_score(ys, ps),
+                            brier_skill=1 - brier_score_loss(ys, ps) / brier_score_loss(ys, np.full(len(ys), ys.mean())),
+                            obs=float(ys.mean()), pred=float(ps.mean()))
     met[f"brier_skill_{abicol}_vs_base"] = 1 - met[f"{abicol}_direct"]["brier"] / met["base_rate"]["brier"]
     forest = W.modis_ebf_pct >= a.ebf_min
     yf = y[forest]

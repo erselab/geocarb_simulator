@@ -16,4 +16,4 @@ MONTH=${M[$SLURM_ARRAY_TASK_ID]}
 TMP=${TMPDIR:-/tmp}/abimatch_${SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID}; mkdir -p "$TMP"; trap 'rm -rf "$TMP"' EXIT
 echo "$MONTH on $(hostname)"
 /gpfs/fs1/home/scrowel3/miniforge3/envs/analysis/bin/python -u scripts/clouds/oco3_abi_matchups.py \
-    --month "$MONTH" --threads 6 --tmp "$TMP"
+    --month "$MONTH" --threads 6 --tmp "$TMP" ${EXTRA_ARGS:-}

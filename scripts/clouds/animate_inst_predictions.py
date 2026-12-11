@@ -33,7 +33,7 @@ import pandas as pd  # noqa: E402
 import xarray as xr  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from PIL import Image  # noqa: E402
-from scipy.ndimage import minimum_filter, uniform_filter  # noqa: E402
+from scipy.ndimage import distance_transform_edt, minimum_filter, uniform_filter  # noqa: E402
 from sklearn.ensemble import HistGradientBoostingClassifier  # noqa: E402
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -52,7 +52,7 @@ def read_scan(t, tmp, geo):
     """ACM / DQF of the box (plus margin) from the full-disk scan whose midpoint is nearest t."""
     keys = list_hour(t) + list_hour(t - timedelta(hours=1))
     k = min(keys, key=lambda k: abs((key_time(k) + timedelta(minutes=5) - t).total_seconds()))
-    path = os.path.join(tmp, "acm.nc")
+    path = os.path.join(tmp, f"acm_{os.getpid()}.nc")
     with open(path, "wb") as f:
         f.write(_get(f"{BUCKET.format(sat=SAT)}/{k}"))
     with xr.open_dataset(path) as ds:
@@ -84,6 +84,48 @@ def read_scan(t, tmp, geo):
     return acm, dqf, key_time(k)
 
 
+def cloud_distance_slow(cloudy):
+    """Reference: Euclidean distance (pixels) to the nearest cloudy pixel within the 21 x 21 box, else 15, exactly as
+    oco3_abi_matchups.scan_features (441 shifted copies)."""
+    pad = np.pad(cloudy, 10, constant_values=False)
+    D = np.full(cloudy.shape, 15.0, np.float32)
+    H, Wd = cloudy.shape
+    for dy in range(-10, 11):
+        for dx in range(-10, 11):
+            sh = pad[10 + dy:10 + dy + H, 10 + dx:10 + dx + Wd]
+            np.minimum(D, np.where(sh, np.float32(np.hypot(dy, dx)), np.float32(15.0)), out=D)
+    return D
+
+
+def cloud_distance(cloudy):
+    """Same result as cloud_distance_slow, fast: the global Euclidean distance transform gives the answer wherever the
+    nearest cloudy pixel lies inside the 21 x 21 box; only pixels whose nearest cloud is outside the box but closer than
+    the box corners (10 < d <= 10*sqrt(2)) need the box search, and only over the corner offsets (d > 10)."""
+    if not cloudy.any():
+        return np.full(cloudy.shape, 15.0, np.float32)
+    d, (ir, ic) = distance_transform_edt(~cloudy, return_indices=True)
+    rr, cc = np.indices(cloudy.shape)
+    inbox = (np.abs(ir - rr) <= 10) & (np.abs(ic - cc) <= 10)
+    D = np.where(inbox, np.minimum(d, 15.0), 15.0).astype(np.float32)
+    redo = ~inbox & (d <= 10 * np.sqrt(2) + 1e-6)
+    if redo.any():
+        r, c = np.where(redo)
+        best = np.full(len(r), 15.0, np.float32)
+        H, Wd = cloudy.shape
+        for dy in range(-10, 11):
+            for dx in range(-10, 11):
+                dd = np.hypot(dy, dx)
+                if dd <= 10:
+                    continue  # no cloud within 10 px of these pixels (d > 10)
+                y, x = r + dy, c + dx
+                ok = (y >= 0) & (y < H) & (x >= 0) & (x < Wd)
+                hit = np.zeros(len(r), bool)
+                hit[ok] = cloudy[y[ok], x[ok]]
+                best = np.where(hit, np.minimum(best, dd), best)
+        D[r, c] = best
+    return D
+
+
 def inst_features(acm, dqf, geo):
     """The oco3_abi_matchups.py features around every grid cell, plus the 6 km strict clear fraction per cell."""
     good = np.isfinite(acm) & (dqf == 0)
@@ -104,17 +146,8 @@ def inst_features(acm, dqf, geo):
     for b, k in ((3, "inst_all3"), (5, "inst_all5")):
         F[k] = at(minimum_filter(clear, b, mode="constant", cval=False))
     F["inst_good_b7"] = at(g[7])
-    # exactly as in the matchups: nearest cloudy pixel within the 21 x 21 box (Euclidean distance), else 15
-    pad = np.pad(cloudy, 10, constant_values=False)
-    D = np.full(cloudy.shape, 15.0, np.float32)
-    H, Wd = cloudy.shape
-    for dy in range(-10, 11):
-        for dx in range(-10, 11):
-            d = np.hypot(dy, dx)
-            if d < 15:
-                sh = pad[10 + dy:10 + dy + H, 10 + dx:10 + dx + Wd]
-                np.minimum(D, np.where(sh, d, 15.0), out=D)
-    F["inst_dcloud"] = at(D)
+    F_d = cloud_distance(cloudy)
+    F["inst_dcloud"] = at(F_d)
     F["inst_acm_c"] = at(np.where(np.isfinite(acm), acm, np.nan))
     # right panel: 6 km strict footprints (3x3 pixels all good and clear), fraction per cell
     valid = minimum_filter(good, 3, mode="constant", cval=False)
@@ -126,6 +159,42 @@ def inst_features(acm, dqf, geo):
     nc = np.bincount(pc[m], weights=c6[m], minlength=n)
     A = (nc / np.where(nv > 0, nv, np.nan)).reshape(geo["nlat"], geo["nlon"])
     return F, A
+
+
+G = {}  # shared with forked workers
+
+
+def _init_worker():
+    from threadpoolctl import threadpool_limits
+    threadpool_limits(1)  # one thread per worker process (frames are the parallel unit)
+
+
+def frame(t):
+    """Model probability and ABI 6 km clear fraction on the grid for the scan nearest t."""
+    geo, S, land, feats, model = G["geo"], G["S"], G["land"], G["feats"], G["model"]
+    lst, sza = local_time_and_sza(t, geo["LA"], geo["LO"])
+    day = (sza < 80) & land
+    try:
+        acm, dqf, tk = read_scan(t, G["tmp"], geo)
+        I, A = inst_features(acm, dqf, geo)
+    except Exception as e:
+        print(f"ABI {t:%Y-%m-%d %H:%M} failed: {e!r}", flush=True)
+        return dict(t=t, P=None, A=None, tk=None)
+    cosz = np.cos(np.radians(sza))
+    F = dict(sza=sza, cos_sza=cosz, lst=lst, month=np.full(sza.shape, t.month), glint=np.zeros(sza.shape),
+             land_min=np.full(sza.shape, 100.0), **{k: v for k, v in S.items() if k in feats}, **I)
+    for b in ("b2", "b6", "b7"):
+        F[f"sig_{b}"] = S[f"alb_bsa_{b}"] * cosz
+    F["sig_b7_min"], F["sig_b6_min"] = F["sig_b7"], F["sig_b6"]
+    F["alb_bsa_b7_min"], F["alb_quality_max"] = S["alb_bsa_b7"], S["alb_quality"]
+    day &= np.isfinite(I["inst_clear_b3"])
+    P = np.full(sza.shape, np.nan, np.float32)
+    if day.any():
+        P[day] = model.predict_proba(np.column_stack([np.asarray(F[f], np.float32)[day] for f in feats]))[:, 1]
+    A[~day] = np.nan
+    print(f"[{time.time() - G['T0']:.0f} s] {t:%Y-%m-%d %H:%M}: model mean {np.nanmean(P):.3f}, "
+          f"ABI 6 km clear {np.nanmean(A):.3f}", flush=True)
+    return dict(t=t, P=P, A=A, tk=tk)
 
 
 def main():
@@ -140,6 +209,7 @@ def main():
     ap.add_argument("--fps", type=float, default=3)
     ap.add_argument("--target", default="abp12", choices=["abp12", "abp10", "clear12", "clear10"])
     ap.add_argument("--inst-dir", default="results/clouds/predictor/windows_inst")
+    ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1), help="frames computed in parallel")
     a = ap.parse_args()
     box = tuple(map(float, a.box.split(",")))
     T0 = time.time()
@@ -180,32 +250,11 @@ def main():
     geo["LA"], geo["LO"] = np.meshgrid(lat, lon, indexing="ij")
     land = S["modis_water_pct"] < 10
     tmp = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
-    frames = []
-    for t in times:
-        lst, sza = local_time_and_sza(t, geo["LA"], geo["LO"])
-        day = (sza < 80) & land
-        try:
-            acm, dqf, tk = read_scan(t, tmp, geo)
-            I, A = inst_features(acm, dqf, geo)
-        except Exception as e:
-            print(f"ABI {t:%Y-%m-%d %H:%M} failed: {e!r}", flush=True)
-            frames.append(dict(t=t, P=None, A=None, tk=None))
-            continue
-        cosz = np.cos(np.radians(sza))
-        F = dict(sza=sza, cos_sza=cosz, lst=lst, month=np.full(sza.shape, t.month), glint=np.zeros(sza.shape),
-                 land_min=np.full(sza.shape, 100.0), **{k: v for k, v in S.items() if k in feats}, **I)
-        for b in ("b2", "b6", "b7"):
-            F[f"sig_{b}"] = S[f"alb_bsa_{b}"] * cosz
-        F["sig_b7_min"], F["sig_b6_min"] = F["sig_b7"], F["sig_b6"]
-        F["alb_bsa_b7_min"], F["alb_quality_max"] = S["alb_bsa_b7"], S["alb_quality"]
-        day &= np.isfinite(I["inst_clear_b3"])
-        P = np.full(sza.shape, np.nan, np.float32)
-        if day.any():
-            P[day] = model.predict_proba(np.column_stack([np.asarray(F[f], np.float32)[day] for f in feats]))[:, 1]
-        A[~day] = np.nan
-        frames.append(dict(t=t, P=P, A=A, tk=tk))
-        print(f"[{time.time() - T0:.0f} s] {t:%Y-%m-%d %H:%M}: model mean {np.nanmean(P):.3f}, "
-              f"ABI 6 km clear {np.nanmean(A):.3f}", flush=True)
+    read_scan(times[0], tmp, geo)  # sets up the ABI geometry once, before the workers fork
+    G.update(geo=geo, tmp=tmp, S=S, land=land, feats=feats, model=model, T0=T0)
+    import multiprocessing as mp
+    with mp.get_context("fork").Pool(a.workers, initializer=_init_worker) as pool:
+        frames = list(pool.imap(frame, times))
 
     # ---------------------------------------------------------------- render frames
     fig, axes = plt.subplots(1, 2, figsize=(13, 6.4), constrained_layout=True)

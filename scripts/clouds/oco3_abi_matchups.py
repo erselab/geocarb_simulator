@@ -19,7 +19,10 @@ The large boxes and the cloud distance carry information about cloud edges and a
 10 km height several km away from where OCO-3 sees it). The same features can be computed around GeoCarb footprints
 from any ABI scan, which is how the trained model is applied to a GeoCarb scan schedule.
 
-Output: results/clouds/predictor/windows_inst/windows_3x4_<YYYY-MM>.parquet
+--shapes builds several window sizes in one pass (frames x footprints, e.g. 3x4 ~7 km, 2x2 ~4 km, 1x2 ~3 km,
+1x1 = single sounding ~2 km); each ABI scan is read once for all of them.
+
+Output: results/clouds/predictor/windows_inst/windows_<shape>_<YYYY-MM>.parquet (one file per shape)
 """
 from __future__ import annotations
 
@@ -42,14 +45,15 @@ sys.path.insert(0, os.path.dirname(__file__))
 from abi_clear_footprints import BUCKET, _get, key_time  # noqa: E402
 from prototype_window_predictor import add_abi, add_modis, load_soundings, windows_of  # noqa: E402
 
-SAT = "noaa-goes16"
+SAT = "noaa-goes16"  # default; per-time bucket via abi_inst_features.sat_for (GOES-19 from 2025-04-07)
 HALF = 10  # patch half-width (pixels): 21 x 21 box
 TAI93 = datetime(1993, 1, 1, tzinfo=timezone.utc)
 
 
 def list_hour(t):
     prefix = f"ABI-L2-ACMF/{t.year}/{t.timetuple().tm_yday:03d}/{t.hour:02d}/"
-    txt = _get(f"{BUCKET.format(sat=SAT)}/?list-type=2&prefix={prefix}").decode()
+    from abi_inst_features import sat_for
+    txt = _get(f"{BUCKET.format(sat=sat_for(t))}/?list-type=2&prefix={prefix}").decode()
     return [k for k in re.findall(r"<Key>([^<]+)</Key>", txt) if k.endswith(".nc")]
 
 
@@ -133,7 +137,9 @@ def main():
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--max-dt", type=float, default=6.0, help="max |window - scan midpoint| (min)")
     ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"))
+    ap.add_argument("--shapes", default="3x4", help="comma list of frames x footprints, e.g. 3x4,2x2,1x2,1x1")
     a = ap.parse_args()
+    shapes = [tuple(map(int, s.split("x"))) for s in a.shapes.split(",")]
     t0 = time.time()
 
     df = load_soundings(a.in_dir, [a.month], a.land_min, lite=True)
@@ -142,7 +148,7 @@ def main():
     df = add_modis(df, os.path.join(a.in_dir, "landcover", "mcd12c1_2022_forest.nc"),
                    glob.glob(os.path.join(a.in_dir, "landcover", "mcd43c3_albedo_*.nc")))
     df = add_abi(df, os.path.join(a.in_dir, "abi_2022"))
-    W = windows_of(df)
+    W = pd.concat([windows_of(df, shape=sh).assign(shape=f"{sh[0]}x{sh[1]}") for sh in shapes], ignore_index=True)
     del df
     W["utc"] = [TAI93 + timedelta(seconds=float(s) - 10.0) for s in W.tai93.values]  # TAI-UTC = 37 s; -10 s as elsewhere
     print(f"{a.month}: {len(W):,} windows ({time.time() - t0:.0f} s)", flush=True)
@@ -174,7 +180,8 @@ def main():
         path = os.path.join(tmp, os.path.basename(keys[jj]))
         try:
             with open(path, "wb") as f:
-                f.write(_get(f"{BUCKET.format(sat=SAT)}/{keys[jj]}"))
+                from abi_inst_features import sat_of_key
+                f.write(_get(f"{BUCKET.format(sat=sat_of_key(keys[jj]))}/{keys[jj]}"))
             return rows, scan_features(path, W.lat.values[rows], W.lon.values[rows])
         except Exception as e:
             print(f"  skip {os.path.basename(keys[jj])}: {e!r}", flush=True)
@@ -197,12 +204,14 @@ def main():
         W[k] = v
     out_dir = os.path.join(a.in_dir, "predictor", "windows_inst")
     os.makedirs(out_dir, exist_ok=True)
-    out = os.path.join(out_dir, f"windows_3x4_{a.month}.parquet")
-    W.drop(columns=["utc"]).to_parquet(out)
-    m = W.inst_all3.notna()
-    print(f"wrote {out}: {m.sum():,} of {len(W):,} windows with ABI; OCO-3 all-clear {np.mean(W.n_clear[m] == 12):.3f}, "
-          f"ABI 3x3 all-clear {W.inst_all3[m].mean():.3f}, agreement "
-          f"{np.mean((W.n_clear[m] == 12) == (W.inst_all3[m] == 1)):.3f} ({time.time() - t0:.0f} s)", flush=True)
+    for sh, Ws in W.groupby("shape"):
+        out = os.path.join(out_dir, f"windows_{sh}_{a.month}.parquet")
+        Ws.drop(columns=["utc", "shape"]).reset_index(drop=True).to_parquet(out)
+        m = Ws.inst_all3.notna()
+        allc = Ws.n_abp_clear[m] == Ws.n_sound[m]
+        print(f"wrote {out}: {m.sum():,} of {len(Ws):,} windows with ABI; OCO-3 all A-band clear {allc.mean():.3f}, "
+              f"ABI 3x3 all-clear {Ws.inst_all3[m].mean():.3f}, agreement "
+              f"{np.mean(allc == (Ws.inst_all3[m] == 1)):.3f} ({time.time() - t0:.0f} s)", flush=True)
 
 
 if __name__ == "__main__":
