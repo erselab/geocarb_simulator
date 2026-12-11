@@ -140,3 +140,18 @@ years. Over forest the operational selection removes ~3/4 of A-band-clear window
 cloud-only (abp) target is the one to inherit; retrieval success over dark canopy should come from GeoCarb's own S/N.
 
 Note: the windows_inst files were rebuilt (job 2747686) to add n_abp_clear and n_sel; all other columns are unchanged.
+
+## E8. Saved final models and animation of the time-dependent screening model
+
+`scripts/clouds/fit_window_model.py` fits the E7 model once on all 1,716,817 matched windows (30 months, 791 days) for
+each target and saves `results/clouds/models/window_inst_<target>.joblib` (model, feature order, target, metadata) plus
+`window_inst_<target>.json` (months, counts, clear rate, hyper-parameters, SHA-256 of the training table, library
+versions). Skill numbers come from the cross-validated E7 runs; applications load these saved models.
+Load: `d = joblib.load(path); p = d["model"].predict_proba(X[d["features"]].astype("float32"))[:, 1]`.
+
+`scripts/clouds/animate_inst_predictions.py --target abp12` (default 2-4 Jul 2022, box -20..12 N, -80..-40 E, frames
+every 30 min 10-22 UTC) -> `plots/clouds/anim_inst_abp12_2022-07-02_3d.gif`: per frame the nearest ABI ACMF scan, the E7
+instantaneous features on a 0.05° grid, the saved model; right panel ABI 6 km strict clear fraction; OCO-3 windows of
+the day fading over 3 h. The gridded features were checked against `oco3_abi_matchups.scan_features` on the same scan at
+3000 points: identical to 6e-8. The model follows the day's clouds and is 3-11 pts below ABI's 6 km clear fraction
+(domain mean), mostly at cloud edges.
