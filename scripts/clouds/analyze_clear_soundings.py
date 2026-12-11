@@ -29,7 +29,10 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import xarray as xr  # noqa: E402
 
-MONTHS = {1: "Jan", 4: "Apr", 7: "Jul", 10: "Oct"}
+# Seasons are keyed by their middle-ish representative month; each sums all months present for it
+# (DJF = Dec 2021 + Jan + Feb 2022, MAM, JJA, SON = 2022).
+MONTHS = {1: "DJF", 4: "MAM", 7: "JJA", 10: "SON"}
+SEASON_OF = {12: 1, 1: 1, 2: 1, 3: 4, 4: 4, 5: 4, 6: 7, 7: 7, 8: 7, 9: 10, 10: 10, 11: 10}
 LAND_SHP = os.path.expanduser("~/.local/share/cartopy/shapefiles/natural_earth/physical/ne_50m_land.shp")
 
 
@@ -42,32 +45,56 @@ def land_mask(lat, lon):
     return shapely.contains_xy(land, LO, LA)
 
 
-def load_abi(d):
+def _season_sum(items, what):
+    """items: [(calendar month, dataset)] -> {season key: summed dataset}, with the months used in attrs."""
     out = {}
-    for f in sorted(glob.glob(os.path.join(d, "abi_2022", "abi_clear_goes16_2022-??.nc"))):
+    for mo, ds in items:
+        k = SEASON_OF[mo]
+        ds = ds.astype(np.int64)
+        if k in out:
+            prev = out[k]
+            months = prev.attrs["months"] + [mo]
+            out[k] = prev + ds
+            out[k].attrs["months"] = months
+        else:
+            out[k] = ds
+            out[k].attrs["months"] = [mo]
+    for k, ds in out.items():
+        if len(ds.attrs["months"]) != 3:
+            print(f"WARNING: {what} season {MONTHS[k]} has months {ds.attrs['months']} (expected 3)")
+    return out
+
+
+def load_abi(d):
+    items = []
+    for f in sorted(glob.glob(os.path.join(d, "abi_20??", "abi_clear_goes16_20??-??.nc"))):
         ds = xr.open_dataset(f)
-        out[int(ds.attrs["month"][-2:])] = ds
+        items.append((int(ds.attrs["month"][-2:]), ds.drop_vars("size_km").load()))
+    out = _season_sum(items, "ABI")
+    for ds in out.values():
+        ds.coords["size_km"] = ("size", 2.0 * ds["size"].values)
     return out
 
 
 def load_isccp(d):
-    out = {}
+    items = []
     for f in sorted(glob.glob(os.path.join(d, "isccp", "isccp_clear_??_2007-2016.nc"))):
         ds = xr.open_dataset(f)
-        out[int(ds.attrs["month"])] = ds.sum("year")
-    return out
+        items.append((int(ds.attrs["month"]), ds.sum("year").load()))
+    return _season_sum(items, "ISCCP")
 
 
 def load_oco3(d, sza_max):
     rows = []
-    for f in sorted(glob.glob(os.path.join(d, "oco3", "oco3_abp_2022-??.npz"))):
+    for f in sorted(glob.glob(os.path.join(d, "oco3", "oco3_abp_20??-??.npz"))):
         z = np.load(f)
         if "lat" not in z:
             continue
         t = (datetime(1993, 1, 1, tzinfo=timezone.utc).timestamp() + z["tai93"] - 10.0)  # TAI-UTC since 1993: 10 s
         df = pd.DataFrame(dict(lat=z["lat"], lon=z["lon"], t=t, sza=z["sza"], land=z["land"], mode=z["mode"],
                                qual=z["qual"], cloud=z["cloud"]))
-        df["month"] = int(os.path.basename(f)[14:16])
+        df["cal_month"] = int(os.path.basename(f)[14:16])
+        df["month"] = SEASON_OF[df["cal_month"].iloc[0]]  # season key
         rows.append(df)
     if not rows:
         return None
