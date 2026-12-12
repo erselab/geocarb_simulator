@@ -17,8 +17,8 @@
   X      = sum_k x_k w_k / sum_k w_k,  w_k = delp_k (1 - q_k) [vNRT] or delp_k [vPRE];  no averaging kernel.
 x = assimilated fields, or the free-running *SIM fields with --sim.
 
-Output: results/clouds/geoscarb/geoscarb_<product>_xgas[sim]_<YYYYMMDD>.nc: xco2 (ppm) [and xch4 (ppb)] at 00, 03,
-..., 21 UTC and 00 UTC of the next day (for interpolation), and surface pressure.
+Output: results/clouds/geoscarb/geoscarb_<product>_xgas[sim]_<YYYYMMDD>.nc: xco2 (ppm) [and xch4 (ppb)] every 3 h from
+--hours (default 09 UTC to 00 UTC of the next day, the span of the ABI scans used), and surface pressure.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import argparse
 import io
 import os
 import time
+import urllib.error
 import urllib.request
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -50,8 +51,15 @@ class HTTPRangeFile(io.RawIOBase):
 
     def __init__(self, url, block=4 << 20, nblocks=24):
         self.url, self.block, self.nblocks, self.pos, self.cache = url, block, nblocks, 0, OrderedDict()
-        req = urllib.request.Request(url, method="HEAD")
-        self.size = int(urllib.request.urlopen(req, timeout=120).headers["Content-Length"])
+        for k in range(6):  # transient 5xx from the server: retry
+            try:
+                req = urllib.request.Request(url, method="HEAD")
+                self.size = int(urllib.request.urlopen(req, timeout=120).headers["Content-Length"])
+                break
+            except urllib.error.HTTPError as e:
+                if e.code < 500 or k == 5:
+                    raise
+                time.sleep(30 * (k + 1))
         self.nbytes = 0
 
     def readable(self):
@@ -194,6 +202,8 @@ def main():
     ap.add_argument("--date", required=True, help="YYYY-MM-DD")
     ap.add_argument("--sim", action="store_true", help="use the free-running CO2SIM/CH4SIM instead of assimilated")
     ap.add_argument("--product", default="vPRE", choices=list(URLS))
+    ap.add_argument("--hours", default="9,24", help="first,last UTC hour of the 3-hourly fields (default 09-24: the ABI "
+                    "scans used are 09-24 UTC, so earlier fields are never needed)")
     ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"))
     ap.add_argument("--qv", default="geosfp", choices=["geosfp", "none"],
                     help="humidity for dry-air weights when the product has none (vPRE)")
@@ -203,15 +213,28 @@ def main():
     a = ap.parse_args()
     T0 = time.time()
     day = datetime.fromisoformat(a.date)
-    times = [day + timedelta(hours=h) for h in range(0, 25, 3)]
+    h0, h1 = map(int, a.hours.split(","))
+    times = [day + timedelta(hours=h) for h in range(h0, h1 + 1, 3)]
     os.makedirs(a.out_dir, exist_ok=True)
     out = os.path.join(a.out_dir, f"geoscarb_{a.product}_xgas{'sim' if a.sim else ''}_{day:%Y%m%d}.nc")
     qext = None
     if a.product == "vPRE" and a.qv == "geosfp":
         os.makedirs(a.qv_dir, exist_ok=True)
         qext = geosfp_qv(day, a.qv_dir)
+    def safe(t):  # a 3-hourly field missing from the archive (HTTP 404): skip it
+        try:
+            return column(t, a.sim, a.product, a.tmp, qext)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                print(f"  missing in archive: {t:%Y-%m-%d %H} UTC", flush=True)
+                return None
+            raise
     with ThreadPoolExecutor(a.threads) as ex:
-        res = list(ex.map(lambda t: column(t, a.sim, a.product, a.tmp, qext), times))
+        res = list(ex.map(safe, times))
+    times = [t for t, r in zip(times, res) if r is not None]
+    res = [r for r in res if r is not None]
+    if len(res) < 2:
+        raise SystemExit(f"{a.date}: fewer than 2 fields available, nothing written")
     r0 = res[0]
     wtxt = "dry-air" if res[0]["dry_weights"] else "total-air"
     data = dict(xco2=(("time", "lat", "lon"), np.stack([r["xco2"] for r in res]).astype(np.float32),

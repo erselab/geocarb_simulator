@@ -24,7 +24,7 @@ Model CO2: GEOS FP tavg3_2d_chm_Nx co2cl (column mass / surface pressure = press
 no averaging kernel; 0.25 x 0.3125 deg, 3-hourly means centred at 01:30, 04:30, ... UTC) from the NCCS OPeNDAP server,
 linear in time to each scan and nearest cell in space (--co2 geosfp; cached in results/clouds/geosfp/).
 
-With --footprints, every footprint-scan with P(clear, abp12) >= --p-min is also written to
+With --footprints, every footprint-scan with P(clear) >= --p-min for any model is also written to
 results/clouds/geocarb_snr/footprints<lon>_<YYYY-MM-DD>.parquet (scan time, grid indices, lat/lon, P for each model,
 SZA, VZA, AOD, SNR per band, ABI 6 km clear, model XCO2), so clear/cloudy realisations and model sampling can be
 done afterwards without rerunning.
@@ -289,7 +289,8 @@ def scan_job(key):
         out["utc_p12_xco2"] = np.bincount(cell, weights=p12 * xco2, minlength=nc)
         out["lst_p12_xco2"] = np.bincount(lh * nc + cell, weights=p12 * xco2, minlength=24 * nc)
         if G["footprints"]:
-            keep = good & (p12 >= G["p_min"])
+            pmax = np.nanmax(np.vstack([np.nan_to_num(v) for v in P.values()]), axis=0)  # any model / footprint size
+            keep = good & (pmax >= G["p_min"])
             fp = dict(scan_time=np.full(keep.sum(), np.datetime64(tn, "s")),
                       i=m_idx[0][keep].astype(np.int16), j=m_idx[1][keep].astype(np.int16),
                       lat=LA[m][keep].astype(np.float32), lon=LO[m][keep].astype(np.float32),
@@ -314,7 +315,14 @@ def main():
     ap.add_argument("--date", required=True, help="YYYY-MM-DD")
     ap.add_argument("--sat-lon", type=float, default=-85.0)
     ap.add_argument("--utc", default="9,24", help="first,last hour (UTC) of ABI scans considered")
-    ap.add_argument("--models", default="abp12,abp10", help="saved model names in results/clouds/models")
+    sizes = ["", "_2x2", "_1x2", "_1x1"]  # 7 km (3x4), 4 km, 3 km, 2 km
+    default_models = (["abp12", "abp10"] + [f"abp_all{z}" for z in sizes[1:]]          # A-band clear (cloud screen)
+                      + ["clear12"] + [f"clear_all{z}" for z in sizes[1:]]           # selected for retrieval
+                      + [f"qf0_all{z}" for z in sizes])                              # QF = 0 (good quality)
+    default_models += [f"{m}_pureland" for m in default_models]
+    ap.add_argument("--models", default=",".join(default_models),
+                    help="saved model names in results/clouds/models: A-band clear (abp*), selected for retrieval "
+                         "(clear*), QF=0 (qf0_all*) at 7/4/3/2 km; *_pureland = trained without land/water inputs")
     ap.add_argument("--snr-min", type=float, default=100.0, help="strong-CO2 SNR threshold for p12_snr")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out-dir", default=os.path.join(REPO, "results/clouds/geocarb_snr"))
@@ -351,8 +359,14 @@ def main():
     p0 = AF.download(keys[len(keys) // 2], tmp)
     crop = AF.Crop(p0, BOX)
     os.remove(p0)
-    models = {t: joblib.load(os.path.join(REPO, "results/clouds/models", f"window_inst_{t}.joblib"))
-              for t in a.models.split(",")}
+    models = {}
+    for t in a.models.split(","):
+        mp_ = os.path.join(REPO, "results/clouds/models", f"window_inst_{t}.joblib")
+        if os.path.exists(mp_):
+            models[t] = joblib.load(mp_)
+        else:
+            print(f"  WARNING: model {t} not found ({mp_}), skipped", flush=True)
+    assert "abp12" in models and "abp10" in models, "abp12 / abp10 models are required"
     nrow, ncol = nla // AGG, nlo // AGG
     G.update(LA=LA, LO=LO, land=land, tmp=tmp, crop=crop, rc=[x.reshape(LA.shape) for x in crop.locate(LA, LO)],
              static=static, models=models, aod=aod, ang=ang, vza=view_zenith(LA, LO, a.sat_lon), A=modis.fill,

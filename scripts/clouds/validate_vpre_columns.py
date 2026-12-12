@@ -52,6 +52,9 @@ def main():
             print(f"skip {os.path.basename(f)} (no total-air field: old file)")
             continue
         d = pd.Timestamp(re.search(r"(\d{8})", os.path.basename(f)).group(1))
+        if pd.Timestamp(ds.time.values[0]).hour != 0 or ds.sizes["time"] < 8:
+            print(f"skip {os.path.basename(f)}: needs the full day (geos_carb.py --hours 0,24) for a daily mean")
+            continue
         ours = ds.isel(time=slice(0, 8)).mean("time")  # 00-21 UTC
         g = gmao_daily(d, cache)
         ref = (g.XCO2.isel(time=0) * 1e6).sel(lat=ds.lat, lon=ds.lon, method="nearest")

@@ -154,10 +154,14 @@ def main():
     ap.add_argument("--months", default=ALL_MONTHS)
     ap.add_argument("--land-min", type=float, default=90.0)
     ap.add_argument("--shape", default="3x4", help="window shape of the --inst-dir files (frames x footprints)")
-    ap.add_argument("--target", default="clear12", choices=["clear12", "clear10", "abp12", "abp10", "abp_all", "clear_all"],
+    ap.add_argument("--pure-land", action="store_true",
+                    help="cloud-only variant: train on windows whose soundings are all 100%% land and drop the land / "
+                         "water inputs (land_min, modis_water_pct), so surface water is handled separately")
+    ap.add_argument("--target", default="clear12", choices=["clear12", "clear10", "abp12", "abp10", "abp_all", "clear_all", "qf0_all"],
                     help="clear*: A-band clear AND selected for retrieval (operational screening, includes the "
                          "IMAP-DOAS ratio tests); abp*: A-band clear only (cloud-only); 12 = all, 10 = >= 10 of 12; "
-                         "*_all: every sounding of the window (any --shape)")
+                         "*_all: every sounding of the window (any --shape); qf0_all: every sounding has a Lite "
+                         "retrieval with xco2_quality_flag 0. Nested: A-band clear >= selected (= clear*) >= QF=0")
     ap.add_argument("--ebf-min", type=float, default=70.0)
     ap.add_argument("--plot-dir", default="plots/clouds")
     ap.add_argument("--sliding", action="store_true", help="train on overlapping windows at every offset")
@@ -178,6 +182,8 @@ def main():
                       ignore_index=True)
         n0 = len(W)
         W = W[W.inst_all3.notna()].reset_index(drop=True)
+        if a.pure_land:
+            W = W[W.land_min >= 100].reset_index(drop=True)
         W["goes19"] = (W.tai93 >= (pd.Timestamp("2025-04-07 15:00") - pd.Timestamp("1993-01-01")).total_seconds()).astype(int)  # GOES-East = GOES-19 from 2025-04-07
         print(f"{len(W):,} of {n0:,} windows have a coincident ABI scan ({W.goes19.sum():,} GOES-19)", flush=True)
         stag = "_inst" + ("" if a.shape == "3x4" else f"_{a.shape}")
@@ -203,7 +209,7 @@ def main():
     W["season"] = W.month.map(SEASON_OF)
     W["region"] = region_of(W.lat.values, W.lon.values)
     W["cos_sza"] = np.cos(np.radians(W.sza))
-    ncol = "n_abp_clear" if a.target.startswith("abp") else "n_clear"
+    ncol = {"abp": "n_abp_clear", "qf0": "n_qf0"}.get(a.target[:3], "n_clear")
     nsound = W["n_sound"] if "n_sound" in W else 12
     W["y"] = (W[ncol] >= (nsound if a.target.endswith("_all") else int(a.target[-2:]))).astype(int)
     print(f"{len(W):,} windows, {W.day.nunique()} days, {a.target} rate {W.y.mean():.3f}", flush=True)
@@ -214,6 +220,9 @@ def main():
              + (["goes19"] if "goes19" in W and W.goes19.nunique() > 1 else []))
     stag += "" if a.features == "clim" else f"_{a.features}"
     stag += "_g16g19" if "goes19" in feats else ""
+    if a.pure_land:
+        feats = [c for c in feats if c not in ("land_min", "modis_water_pct")]
+        stag += "_pureland"
     X, y, g = W[feats].astype(np.float32), W.y.values, W.day.values
     pred = np.zeros(len(W))
     rng = np.random.default_rng(0)

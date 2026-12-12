@@ -219,3 +219,62 @@ and selected). `prototype_window_predictor.py --shape S --target abp_all`, `fit_
   `results/clouds/geoscarb/totalair_provisional/`.
 - 2026 runs (in progress): one week per month Feb-Sep (Feb 9, Mar-Aug 11, Sep 12, +6 d): vNRT extraction, gridded E9
   run with the E10/E11 models, then sampling.
+
+## E13. Retrieval precision from SNR (Moore et al. 2018 / O'Brien et al. 2016)
+
+`scripts/clouds/add_retrieval_error.py` adds to the footprint files sigma = a / (1 + b SNR^c) (Moore et al. 2018
+Table 1 after O'Brien et al. 2016 Table 8, form confirmed by S. Crowell): XCO2 a = 10 ppm, b = 0.068, c = 0.915 with
+the 1.61 um SNR; XCH4 a = 100 ppb, b = 0.36, c = 0.852 with the 2.32 um SNR; systematic floors 0.3 + 0.2 (m - 2) ppm and
+6 + 2 (m - 2) ppb; Moore screening flags (SNR >= 200 CO2 / 150 CH4, two-way slant AOD <= 0.6). Two SNR versions: the
+repo's GeoCarb noise model and Moore et al. Table 2 N0/N1 (assumed in O'Brien Table 3 units, nW (cm2 sr cm-1)^-1;
+SNRs come out 15-30 % higher). 2022-07-12 clear scenes: median sigma XCO2 0.70 / 0.88 ppm (other / forest, repo SNR),
+XCH4 3.3 / 6.6 ppb; only 46 % of clear scenes pass the CH4 SNR screen (repo noise), mostly dark forest.
+
+## E14. Targets: A-band clear, selected, QF=0; cloud-only (pure-land) models
+
+OCO-3 stages are nested (10.2 M single soundings): A-band clear ⊇ selected for retrieval ⊇ QF=0 (no selected sounding is
+A-band cloudy; no QF=0 sounding is unselected), so the earlier "clear" target (A-band clear and selected) is "selected".
+Targets per window size: abp* (A-band clear), clear* (selected), qf0_all (all soundings QF=0). `--pure-land` trains on
+windows that are 100 % land in every sounding without land_min / modis_water_pct (cloud-only P), because sub-footprint
+water makes OCO-3 call 96 % of otherwise ABI-clear windows cloudy (land_min < 100: 2 % A-band clear vs 30 %).
+`submit_train_all.sbatch` runs every CV + fit (skipping existing outputs). Standard-model CV (2.2-41 M windows):
+
+| size | A-band clear rate / AUC / skill | selected rate / AUC / skill | forest A-band / selected rate |
+|---|---|---|---|
+| ~2 km (1x1) | 39.5 % / 0.954 / 0.65 | 24.6 % / 0.961 / 0.64 | 31.3 % / 9.0 % |
+| ~3 km (1x2) | 36.7 % / 0.955 / 0.65 | 22.5 % / 0.963 / 0.64 | 26.7 % / 7.3 % |
+| ~4 km (2x2) | 33.8 % / 0.958 / 0.66 | 20.6 % / 0.965 / 0.63 | 22.0 % / 5.9 % |
+| ~7 km (3x4) | 29.4 % / 0.960 / 0.66 | 17.7 % / 0.964 / 0.60 | 15.9 % / 4.1 % |
+
+GOES-16 and GOES-19 calibrated within 0.3 pts at every size. Grouped permutation importance (held-out days, 7 km):
+shuffling all instantaneous ABI inputs drops AUC 0.959 -> 0.557; land fraction 0.025, geometry/time 0.023, MODIS albedo
+0.010 (0.058 for the selected target), land cover 0.006, glint 0.005, satellite 0.002. Where ABI's 6 km footprint is
+clear, OCO-3 disagrees mainly near clouds (37 % clear within 2 px of an ABI cloud vs 84 % with none within 15 px), at low
+sun (52 % at SZA > 70), over dark surfaces (55 %), water (~5 %) and in glint (56 %). MODIS albedo values show no residual
+cloud contamination; the albedo quality flag carries a weak recent-cloudiness signal (~0.5 pt of P).
+
+## E15. Consistency with Frankenberg et al. (2024) Sentinel-2 cloud-free fractions
+
+`scripts/clouds/frankenberg_comparison.py` with the authors' public per-site Sentinel-2 files (github.com/cfranken/
+s2_data, cf_200 / cf_2000 = fraction of 200 m / 2 km footprints fully cloud free, 2018-2021; results/clouds/
+frankenberg_s2/) vs OCO-3 at 10-11 LST over forest (EBF >= 70 %), by region and month ->
+`plots/clouds/frankenberg_comparison.png`, `results/clouds/frankenberg_comparison.csv`. Patterns agree (Spearman
+0.57-0.82 across region-months; same dry-season peaks, Chocó always cloudy). Levels (Eastern Amazon, Jul / Dec):
+OCO-3 single sounding A-band clear 68 / 23 %, coincident ABI 2 km pixel clear 68 / 17 %, S2 200 m 53 / 11 %, S2 2 km
+40 / 1.2 %, OCO-3 single sounding QF=0 36 / 0.2 %. OCO-3 wet-season QF=0 (0-1 %) matches Frankenberg's 0.1-1 % OCO-2
+Amazon yields; median QF0 / S2-2km ratio 0.19. The A-band test and ABI at 2 km pass footprints with sub-pixel shallow
+cumulus that S2 (10 m) rejects; those footprints are lost later at selection / QF=0. The cloud-only models therefore
+predict "passes an OCO-style A-band screen", not "cloud free"; QF=0 models are the like-for-like yield.
+
+## E16. JRC surface water
+
+`scripts/clouds/jrc_water.py` (`submit_jrc_water.sbatch`, debug partition) aggregates JRC Global Surface Water v1.4
+(Landsat 30 m, 1984-2021; occurrence and monthly recurrence) to 0.005 deg over 40 S-20 N, 90-30 W
+(results/clouds/jrc_water/). Optical: open water only, flooded forest under canopy is not seen (Mamirauá várzea ~7 %
+all year; Anavilhanas 50-60 %, peak May-Aug); ocean is 0 in recurrence (land masks handle it).
+`scripts/clouds/add_jrc_water.py` (`submit_add_jrc_water.sbatch`, last in the job chain) adds jrc_water_pct to the
+OCO-3 windows (box of the window size) and jrc_water_2km/_3km/_4km/_7km/_cell to the footprint files (e.g. Manaus
+confluence 0.1 % at 2 km, 22 % at 7 km).
+
+2026 runs: vNRT archive gaps (2026-05-11 12Z to 05-12, 05-17 to 05-18) -> May week 13-16 + 19-21; `geos_carb.py`
+skips missing fields and retries 5xx errors.
