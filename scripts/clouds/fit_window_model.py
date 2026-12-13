@@ -60,6 +60,27 @@ def features_of(W):
             + [c for c in W if c.startswith("m2_")] + [c for c in W if c.startswith("c02_")])
 
 
+LOCAL_INST = {"inst_acm_c", "inst_all3", "inst_all5", "inst_clear_b3", "inst_lclear_b3"}
+LOCAL_C02 = {"c02_mean_b7", "c02_std_b7", "c02_mean_b15", "c02_std_b15", "c02_cv_b15", "c02_rng_b15", "c02_max_b15"}
+
+
+# add-back variants of the local set: one wide-context input restored, to separate cloud proximity from cloud regime
+INST_SETS = {"all": None, "local": (), "local_dcloud": ("inst_dcloud",), "local_b21": ("inst_clear_b21",)}
+
+
+def local_features(feats, add=()):
+    """Ablation without neighbourhood cloud context: ABI clear-sky-mask inputs at footprint scale only and band-2
+    texture boxes <= 15 pixels (~7.5 km; bright fractions dropped, their baseline is the 31-pixel box).
+    add: wide-context inputs to keep anyway (add-back runs)."""
+    keep = LOCAL_INST | set(add)
+    return [f for f in feats if not (f.startswith("inst_") and f not in keep)
+            and not (f.startswith("c02_") and f not in LOCAL_C02)]
+
+
+def inst_set_features(feats, inst_set):
+    return feats if inst_set == "all" else local_features(feats, INST_SETS[inst_set])
+
+
 def target_of(W, target):
     ncol = {"abp": "n_abp_clear", "qf0": "n_qf0"}.get(target[:3], "n_clear")  # clear* = selected for retrieval
     need = W.n_sound if target.endswith("_all") else int(target[-2:])
@@ -73,6 +94,9 @@ def main():
     ap.add_argument("--pure-land", action="store_true",
                     help="cloud-only variant: windows that are 100%% land in every sounding, without land_min and "
                          "modis_water_pct inputs; saved as window_inst_<target>[_<shape>]_pureland")
+    ap.add_argument("--inst-set", default="all", choices=list(INST_SETS),
+                    help="local: footprint-scale cloud inputs only (local_features); local_dcloud / local_b21 add back "
+                         "distance to cloud / the 21-px clear fraction; saved with suffix _<inst-set>")
     ap.add_argument("--c02", action="store_true", help="add ABI band-2 texture inputs (c02_*); saved with suffix _c02")
     ap.add_argument("--met", choices=["none", "merra2"], default="none",
                     help="merra2: add hourly MERRA-2 inputs (m2_*, m2_features.py); saved with suffix _m2")
@@ -87,6 +111,7 @@ def main():
         W = W[W.land_min >= 100].reset_index(drop=True)
     a.targets = a.targets or ("abp12,abp10,clear12,clear10" if a.shape == "3x4" else "abp_all,clear_all")
     feats = features_of(W)
+    feats = inst_set_features(feats, a.inst_set)
     if a.pure_land:
         feats = [c for c in feats if c not in ("land_min", "modis_water_pct")]
     X = W[feats].astype(np.float32)
@@ -97,14 +122,14 @@ def main():
         y = target_of(W, target)
         m = HistGradientBoostingClassifier(**PARAMS, categorical_features=[feats.index("month")])
         m.fit(X, y)
-        meta = dict(target=target, shape=a.shape, pure_land=a.pure_land, c02=a.c02, met=a.met, features=feats, months=months, n_windows=int(len(W)), n_days=int(W.day.nunique()),
+        meta = dict(target=target, shape=a.shape, pure_land=a.pure_land, c02=a.c02, met=a.met, inst_set=a.inst_set, features=feats, months=months, n_windows=int(len(W)), n_days=int(W.day.nunique()),
                     n_goes19=int(W.goes19.sum()),
                     clear_rate=float(y.mean()), params=PARAMS, n_iter=int(m.n_iter_), training_table_sha256=h,
                     sklearn=sklearn.__version__, numpy=np.__version__, python=platform.python_version(),
                     script=os.path.relpath(__file__), fitted=time.strftime("%Y-%m-%d %H:%M:%S"))
         out = os.path.join(a.out_dir, f"window_inst_{target}" + ("" if a.shape == "3x4" else f"_{a.shape}")
                            + ("_pureland" if a.pure_land else "") + ("_m2" if a.met == "merra2" else "")
-                           + ("_c02" if a.c02 else "") + ".joblib")
+                           + ("_c02" if a.c02 else "") + ("" if a.inst_set == "all" else f"_{a.inst_set}") + ".joblib")
         joblib.dump(dict(model=m, features=feats, target=target, meta=meta), out)
         json.dump(meta, open(out.replace(".joblib", ".json"), "w"), indent=1)
         print(f"wrote {out}: {len(W):,} windows, clear rate {y.mean():.3f}, {time.time() - t0:.0f} s", flush=True)

@@ -169,6 +169,11 @@ def main():
                     "(results/clouds/predictor/windows_inst) instead of building windows")
     ap.add_argument("--features", default="clim", choices=["clim", "inst", "both"],
                     help="ABI inputs: monthly climatology, coincident scan (inst_*), or both")
+    ap.add_argument("--inst-set", default="all", choices=["all", "local", "local_dcloud", "local_b21"],
+                    help="local: ablation without neighbourhood context -- ABI clear-sky-mask inputs at footprint scale "
+                         "only (centre pixel, 3x3 fractions, 3x3 / 5x5 all clear) and band-2 texture boxes <= 15 px "
+                         "(~7.5 km), no bright fractions; tag _local. local_dcloud / local_b21 add back distance to "
+                         "cloud / the 21-px clear fraction (tags _local_dcloud / _local_b21)")
     ap.add_argument("--c02", action="store_true",
                     help="add ABI band-2 0.5 km texture inputs (c02_*, windows_<shape>_<month>_c02.parquet)")
     ap.add_argument("--met", default="none", choices=["none", "merra2"],
@@ -240,6 +245,10 @@ def main():
     stag += "_g16g19" if "goes19" in feats else ""
     stag += "_m2" if a.met == "merra2" else ""
     stag += "_c02" if a.c02 else ""
+    if a.inst_set != "all":
+        from fit_window_model import inst_set_features
+        feats = inst_set_features(feats, a.inst_set)
+        stag += f"_{a.inst_set}"
     if a.pure_land:
         feats = [c for c in feats if c not in ("land_min", "modis_water_pct")]
         stag += "_pureland"
