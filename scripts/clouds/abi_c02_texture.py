@@ -75,9 +75,10 @@ def texture(P):
     return out
 
 
-def scan_texture(key, lat, lon, cos_sza):
-    url = f"{BUCKET.format(sat=sat_of_key(key))}/{key}"
-    f = HTTPRangeFile(url)
+def scan_texture(key, lat, lon, cos_sza, path=None):
+    """Texture features at points (lat, lon) from scan `key`, read by HTTP range requests, or from the local copy
+    `path` when given (geocarb_hourly_grid.py downloads whole files when it needs most of the disk)."""
+    f = path if path is not None else HTTPRangeFile(f"{BUCKET.format(sat=sat_of_key(key))}/{key}")
     with h5py.File(f, "r") as h:
         R = h["Rad"]
         sf, off = float(R.attrs["scale_factor"][0]), float(R.attrs["add_offset"][0])
@@ -125,7 +126,7 @@ def scan_texture(key, lat, lon, cos_sza):
         for k, v in texture(P).items():
             feats[k] = np.full(len(lat), np.nan, np.float32)
             feats[k][idx] = v
-    return feats, f.nbytes
+    return feats, (os.path.getsize(path) if path is not None else f.nbytes)
 
 
 def main():

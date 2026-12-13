@@ -4,7 +4,7 @@
 #SBATCH --job-name=cloudm2c02
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=12
-#SBATCH --mem=300G
+#SBATCH --mem=140G
 #SBATCH --time=2-00:00:00
 #SBATCH --output=slurm_out/cloudm2c02_%j.out
 # Day-grouped CV of the standard window models with BOTH MERRA-2 (--met merra2) and ABI band-2 texture (--c02),

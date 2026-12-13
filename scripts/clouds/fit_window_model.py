@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 """Fit and save the final instantaneous-ABI window model (the time-dependent screening model) on all coincident windows.
+--c02 / --met merra2 add the ABI band-2 texture / MERRA-2 inputs exactly as in prototype_window_predictor.py.
 
 Same model and features as prototype_window_predictor.py --features inst (whose day-grouped cross-validation gives
 the skill scores), fit once on every matched window in results/clouds/predictor/windows_inst. Saved with joblib
@@ -32,9 +33,17 @@ PARAMS = dict(max_iter=400, learning_rate=0.08, max_leaf_nodes=63, min_samples_l
               random_state=0)
 
 
-def load_windows(inst_dir, shape="3x4"):
+def load_windows(inst_dir, shape="3x4", c02=False):
     files = sorted(glob.glob(os.path.join(inst_dir, f"windows_{shape}_????-??.parquet")))
-    W = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+
+    def load(f):
+        w = pd.read_parquet(f)
+        if c02:  # row-aligned band-2 texture sidecar (abi_c02_texture.py), as prototype_window_predictor.py --c02
+            c = pd.read_parquet(f.replace(".parquet", "_c02.parquet"))
+            assert len(c) == len(w), f"{f}: c02 sidecar has {len(c)} rows, windows {len(w)}"
+            w = pd.concat([w, c.drop(columns=["c02_dt_min"])], axis=1)
+        return w
+    W = pd.concat([load(f) for f in files], ignore_index=True)
     W = W[W.inst_all3.notna()].reset_index(drop=True)
     W["cos_sza"] = np.cos(np.radians(W.sza))
     W["goes19"] = (W.tai93 >= (pd.Timestamp("2025-04-07 15:00") - pd.Timestamp("1993-01-01")).total_seconds()).astype(int)  # GOES-East = GOES-19 from 2025-04-07
@@ -44,9 +53,11 @@ def load_windows(inst_dir, shape="3x4"):
 
 
 def features_of(W):
+    """Same feature list and order as prototype_window_predictor.py (MERRA-2, then band-2 texture, appended last)."""
     return (["sza", "cos_sza", "lst", "month", "glint", "land_min"]
             + [c for c in W if c.startswith(("modis_", "alb_", "sig_", "inst_")) and c != "inst_dt_min"]
-            + (["goes19"] if W.goes19.nunique() > 1 else []))
+            + (["goes19"] if W.goes19.nunique() > 1 else [])
+            + [c for c in W if c.startswith("m2_")] + [c for c in W if c.startswith("c02_")])
 
 
 def target_of(W, target):
@@ -62,10 +73,16 @@ def main():
     ap.add_argument("--pure-land", action="store_true",
                     help="cloud-only variant: windows that are 100%% land in every sounding, without land_min and "
                          "modis_water_pct inputs; saved as window_inst_<target>[_<shape>]_pureland")
+    ap.add_argument("--c02", action="store_true", help="add ABI band-2 texture inputs (c02_*); saved with suffix _c02")
+    ap.add_argument("--met", choices=["none", "merra2"], default="none",
+                    help="merra2: add hourly MERRA-2 inputs (m2_*, m2_features.py); saved with suffix _m2")
     ap.add_argument("--inst-dir", default="results/clouds/predictor/windows_inst")
     ap.add_argument("--out-dir", default="results/clouds/models")
     a = ap.parse_args()
-    W, months = load_windows(a.inst_dir, a.shape)
+    W, months = load_windows(a.inst_dir, a.shape, a.c02)
+    if a.met == "merra2":
+        from m2_features import add_merra2
+        W = add_merra2(W, W.tai93.values)
     if a.pure_land:
         W = W[W.land_min >= 100].reset_index(drop=True)
     a.targets = a.targets or ("abp12,abp10,clear12,clear10" if a.shape == "3x4" else "abp_all,clear_all")
@@ -80,13 +97,14 @@ def main():
         y = target_of(W, target)
         m = HistGradientBoostingClassifier(**PARAMS, categorical_features=[feats.index("month")])
         m.fit(X, y)
-        meta = dict(target=target, shape=a.shape, pure_land=a.pure_land, features=feats, months=months, n_windows=int(len(W)), n_days=int(W.day.nunique()),
+        meta = dict(target=target, shape=a.shape, pure_land=a.pure_land, c02=a.c02, met=a.met, features=feats, months=months, n_windows=int(len(W)), n_days=int(W.day.nunique()),
                     n_goes19=int(W.goes19.sum()),
                     clear_rate=float(y.mean()), params=PARAMS, n_iter=int(m.n_iter_), training_table_sha256=h,
                     sklearn=sklearn.__version__, numpy=np.__version__, python=platform.python_version(),
                     script=os.path.relpath(__file__), fitted=time.strftime("%Y-%m-%d %H:%M:%S"))
         out = os.path.join(a.out_dir, f"window_inst_{target}" + ("" if a.shape == "3x4" else f"_{a.shape}")
-                           + ("_pureland" if a.pure_land else "") + ".joblib")
+                           + ("_pureland" if a.pure_land else "") + ("_m2" if a.met == "merra2" else "")
+                           + ("_c02" if a.c02 else "") + ".joblib")
         joblib.dump(dict(model=m, features=feats, target=target, meta=meta), out)
         json.dump(meta, open(out.replace(".joblib", ".json"), "w"), indent=1)
         print(f"wrote {out}: {len(W):,} windows, clear rate {y.mean():.3f}, {time.time() - t0:.0f} s", flush=True)
