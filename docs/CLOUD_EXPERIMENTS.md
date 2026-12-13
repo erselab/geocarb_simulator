@@ -400,4 +400,43 @@ distance to cloud, good-pixel fraction, 31-px texture and bright fractions. `sub
   Wide context and texture add almost independently overall (7 km QF=0: context +.043 without texture, +.039 with;
   texture +.046 / +.042) but overlap over forest (context +.072 -> +.033), where both see popcorn cumulus.
 - Add-back runs (`submit_ablation_addback.sbatch`, `--inst-set local_dcloud | local_b21`): local + texture plus only
-  distance to cloud or only the 21-px clear fraction, 7 km QF=0 and selected -- pending.
+  distance to cloud or only the 21-px clear fraction, 7 km. Brier skill local+texture / +distance / +b21 / full:
+  QF=0 .348 / .376 / .379 / .387 (forest .399 / .424 / .427 / .432); selected .618 / .635 / .637 / .645
+  (forest .525 / .549 / .550 / .557). Either single input recovers 63-85 % of the context gain; the b21 fraction
+  slightly more, and it becomes the top permutation input (AUC drop .072). The two are near-redundant (r .81-.85), so
+  proximity and regime cannot be cleanly separated: the wide view's value is mostly one number, how cloudy the
+  ~10 km surroundings are. The other boxes and the 31-px texture supply the remaining 15-37 %.
+
+**Complete texture CV and target-specific inputs** (`submit_cv_1x1_abp_c02.sbatch`, `submit_cv_c02_fill.sbatch`).
+Brier skill ABI only -> + texture (forest EBF >= 70 in brackets):
+
+| | A-band clear | selected | QF=0 |
+|---|---|---|---|
+| 7 km | .657 -> .699 (.617 -> .707) | .606 -> .645 (.471 -> .557) | .345 -> .387 (.350 -> .432) |
+| 4 km | .659 -> .697 (.603 -> .680) | .632 -> .671 (.468 -> .556) | .435 -> .480 (.400 -> .488) |
+| 3 km | .654 -> .688 (.598 -> .666) | .635 -> .671 (.460 -> .540) | .487 -> .530 (.414 -> .499) |
+| 2 km | .652 -> .684 (.603 -> .663) | .637 -> .669 (.458 -> .534) | .529 -> .572 (.428 -> .513) |
+
+Grouped permutation importance of the texture models (AUC drop x 1000): every target leans on the ABI mask (25-71),
+but each has its own secondary input -- A-band clear: land fraction `land_min` (23-28; water / coast); selected:
+2.1 um albedo x cos SZA `sig_b7` (11-21; signal level); QF=0: texture (27-54, largest at 7 km where it exceeds the
+mask), evergreen-forest fraction and month (residual sub-footprint cloud, seasonal smoke).
+
+## E23. Random-error precision of usable soundings vs footprint size and integration time
+
+`scripts/clouds/geocarb_precision.py` (`submit_geocarb_precision.sbatch`, ~45 s per day) on the E21 hourly maps:
+SNR per band as E9 (MODIS albedo, SZA, VZA from 85 W, MERRA-2 AOD; `input/geocarb_instrument.yml` noise, reference
+pixel 6 x 6 km, 10 s), scaled SNR = SNR_ref sqrt(A / 36 km2) sqrt(t / 10 s) (photon-limited; `--scaling noise` keeps
+the detector noise model instead); single-sounding sigma = a / (1 + b SNR^c) (E13 coefficients); usable soundings =
+P(QF=0, texture model of that size) x footprints per cell. Random error only, independent between soundings.
+Output `results/clouds/geocarb_precision/precision_<date>.nc` (0.25 deg x hour: usable soundings, information
+sum(n / sigma^2), sigma histograms by forest / other and LST). `summarize_geocarb_precision.py` ->
+`summary_{single,regional}.csv`, `plots/clouds/geocarb_precision_{single,diurnal,maps}.png`.
+- Median single-sounding sigma, forest / other, 10 s: XCO2 .73/.63 (7 km), 1.13/.98 (4 km), 1.48/1.28 (3 km),
+  1.93/1.68 ppm (2 km); 40 s: .38/.33 ... 1.13/.98 ppm. XCH4 10 s 5.4/3.0 ... 14.2/8.2 ppb. With sqrt scaling sigma
+  depends only on area x time.
+- 1 deg box-looks with >= 1 usable sounding, 09-14 LST, 10 s, 7 / 4 / 3 / 2 km: all land 16 / 24 / 30 / 35 %,
+  Eastern Amazon 11 / 31 / 50 / 67 %, Guiana Shield 1 / 14 / 33 / 55 %. Where a box has data, the one-look 1 deg
+  random error is ~0.1-0.3 ppm XCO2 at every size (more soundings offset noisier ones): smaller footprints win on
+  coverage. Maps compare sizes on the same looks (median over all 08-16 LST looks, empty looks counted as missing).
+- Not yet: full-physics check of sigma(SNR) with the repo retrieval; correlated / systematic errors; a scan schedule.
