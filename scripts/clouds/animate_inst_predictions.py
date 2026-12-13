@@ -215,7 +215,7 @@ def main():
     T0 = time.time()
 
     # ---------------------------------------------------------------- model
-    W = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(os.path.join(a.inst_dir, "windows_3x4_*.parquet")))],
+    W = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(os.path.join(a.inst_dir, "windows_3x4_????-??.parquet")))],
                   ignore_index=True)
     W = W[W.inst_all3.notna()].reset_index(drop=True)
     W["cos_sza"] = np.cos(np.radians(W.sza))

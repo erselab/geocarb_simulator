@@ -5,7 +5,7 @@ Counts distinct overpass days per (month, local solar hour) and per (season, hou
 domain, the tropical Americas forest (EBF >= 70%, lat -30..25) and each forest region. ISS precession moves the local
 time of a given latitude through the day in ~2 months, so one month sees only part of the diurnal cycle.
 
-Input: results/clouds/predictor/windows_inst/windows_3x4_*.parquet. Output: plots/clouds/oco3_diurnal_coverage.png,
+Input: results/clouds/predictor/windows_inst/windows_3x4_????-??.parquet. Output: plots/clouds/oco3_diurnal_coverage.png,
 results/clouds/oco3_diurnal_coverage.csv
 """
 import glob
@@ -23,7 +23,7 @@ from plot_tropical_forests_americas import REGIONS  # noqa: E402
 from prototype_qf_predictor import SEASON_OF, SEASON_NAME, region_of  # noqa: E402
 
 W = pd.concat([pd.read_parquet(f, columns=["lat", "lon", "lst", "day", "month", "modis_ebf_pct", "n_clear"])
-               for f in sorted(glob.glob("results/clouds/predictor/windows_inst/windows_3x4_*.parquet"))])
+               for f in sorted(glob.glob("results/clouds/predictor/windows_inst/windows_3x4_????-??.parquet"))])
 W["hour"] = np.floor(W.lst).astype(int)
 W["season"] = W.month.map(SEASON_OF)
 W["region"] = region_of(W.lat.values, W.lon.values)

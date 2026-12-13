@@ -169,6 +169,10 @@ def main():
                     "(results/clouds/predictor/windows_inst) instead of building windows")
     ap.add_argument("--features", default="clim", choices=["clim", "inst", "both"],
                     help="ABI inputs: monthly climatology, coincident scan (inst_*), or both")
+    ap.add_argument("--c02", action="store_true",
+                    help="add ABI band-2 0.5 km texture inputs (c02_*, windows_<shape>_<month>_c02.parquet)")
+    ap.add_argument("--met", default="none", choices=["none", "merra2"],
+                    help="add hourly MERRA-2 aerosol / cloud / meteorology inputs (m2_*, scripts/clouds/m2_features.py)")
     a = ap.parse_args()
     t0 = time.time()
     out_dir = os.path.join(a.in_dir, "predictor")
@@ -177,8 +181,15 @@ def main():
     cache = os.path.join(out_dir, f"windows_3x4{stag}_land{a.land_min:.0f}.parquet")
     pack_file = os.path.join(out_dir, f"windows_3x4_packing_land{a.land_min:.0f}.parquet")
     if a.inst_dir:
-        W = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(os.path.join(a.inst_dir,
-                                                                             f"windows_{a.shape}_*.parquet")))],
+        def load_month(f):
+            w = pd.read_parquet(f)
+            if a.c02:  # row-aligned band-2 texture sidecar (abi_c02_texture.py)
+                c = pd.read_parquet(f.replace(".parquet", "_c02.parquet"))
+                assert len(c) == len(w), f"{f}: c02 sidecar has {len(c)} rows, windows {len(w)}"
+                w = pd.concat([w, c.drop(columns=["c02_dt_min"])], axis=1)
+            return w
+        W = pd.concat([load_month(f) for f in sorted(glob.glob(os.path.join(a.inst_dir,
+                                                                           f"windows_{a.shape}_????-??.parquet")))],
                       ignore_index=True)
         n0 = len(W)
         W = W[W.inst_all3.notna()].reset_index(drop=True)
@@ -206,6 +217,9 @@ def main():
         W.to_parquet(cache)
         if a.sliding:
             pd.DataFrame(packing, columns=["kind", "lat", "lon", "day", "month"]).to_parquet(pack_file)
+    if a.met == "merra2":
+        from m2_features import add_merra2
+        W = add_merra2(W, W.tai93.values)
     W["season"] = W.month.map(SEASON_OF)
     W["region"] = region_of(W.lat.values, W.lon.values)
     W["cos_sza"] = np.cos(np.radians(W.sza))
@@ -218,8 +232,14 @@ def main():
     feats = (["sza", "cos_sza", "lst", "month", "glint", "land_min"]
              + [c for c in W if c.startswith(("modis_", "alb_", "sig_") + abi_pref) and c != "inst_dt_min"]
              + (["goes19"] if "goes19" in W and W.goes19.nunique() > 1 else []))
+    if a.met == "merra2":
+        feats += [c for c in W if c.startswith("m2_")]
+    if a.c02:
+        feats += [c for c in W if c.startswith("c02_")]
     stag += "" if a.features == "clim" else f"_{a.features}"
     stag += "_g16g19" if "goes19" in feats else ""
+    stag += "_m2" if a.met == "merra2" else ""
+    stag += "_c02" if a.c02 else ""
     if a.pure_land:
         feats = [c for c in feats if c not in ("land_min", "modis_water_pct")]
         stag += "_pureland"

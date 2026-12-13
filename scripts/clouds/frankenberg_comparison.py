@@ -82,7 +82,7 @@ def main():
     shapes = {"1x1": "~2 km", "1x2": "~3 km", "2x2": "~4 km", "3x4": "~7 km"}
     oco = []
     for sh in shapes:
-        fs = sorted(glob.glob(os.path.join(REPO, f"results/clouds/predictor/windows_inst/windows_{sh}_*.parquet")))
+        fs = sorted(glob.glob(os.path.join(REPO, f"results/clouds/predictor/windows_inst/windows_{sh}_????-??.parquet")))
         cols = ["lat", "lon", "lst", "month", "glint", "modis_ebf_pct", "n_abp_clear", "day", "inst_acm_c", "inst_all3",
                 "n_qf0"]
         W = pd.concat([pd.read_parquet(f, columns=cols + (["n_sound"] if sh != "3x4" else [])) for f in fs],

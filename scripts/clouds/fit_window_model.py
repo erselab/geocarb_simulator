@@ -33,7 +33,7 @@ PARAMS = dict(max_iter=400, learning_rate=0.08, max_leaf_nodes=63, min_samples_l
 
 
 def load_windows(inst_dir, shape="3x4"):
-    files = sorted(glob.glob(os.path.join(inst_dir, f"windows_{shape}_*.parquet")))
+    files = sorted(glob.glob(os.path.join(inst_dir, f"windows_{shape}_????-??.parquet")))
     W = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
     W = W[W.inst_all3.notna()].reset_index(drop=True)
     W["cos_sza"] = np.cos(np.radians(W.sza))

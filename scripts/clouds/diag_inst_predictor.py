@@ -64,7 +64,7 @@ def main():
               f"{100 * np.sqrt(np.sum(w * (q.abi - q.obs) ** 2)):.1f} pts")
 
     # ------------------------------------------------------------ 2. transfer across periods
-    W = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(f"{d}/windows_inst/windows_3x4_*.parquet"))],
+    W = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(f"{d}/windows_inst/windows_3x4_????-??.parquet"))],
                   ignore_index=True)
     W = W[W.inst_all3.notna()].reset_index(drop=True)
     W["cos_sza"] = np.cos(np.radians(W.sza))

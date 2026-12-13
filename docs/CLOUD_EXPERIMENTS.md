@@ -278,3 +278,61 @@ confluence 0.1 % at 2 km, 22 % at 7 km).
 
 2026 runs: vNRT archive gaps (2026-05-11 12Z to 05-12, 05-17 to 05-18) -> May week 13-16 + 19-21; `geos_carb.py`
 skips missing fields and retries 5xx errors.
+
+## E17. Reliability of the window models
+
+`scripts/clouds/plot_reliability.py` [`--pure-land`]: 20-bin reliability diagrams of the held-out CV predictions, three
+targets x four sizes, all windows and forest (EBF >= 70 %) -> `plots/clouds/reliability_window_models.png`,
+`results/clouds/reliability_window_models.csv` (training data: OCO-3 Dec 2021-Sep 2026). Every model is well calibrated:
+expected calibration error (window-weighted mean |obs - pred|) 0.2-0.4 pts; windows given P < 0.05 pass at most 1.2 % of the
+time. Sharpness (share of passing windows given P >= 0.5): A-band clear ~85 %, selected 76-79 %, QF=0 70 / 64 / 54 / 33 %
+at ~2 / 3 / 4 / 7 km. QF=0 predictions are reliable but hedged at large footprints.
+
+## E18. Why soundings fail QF=0 (OCO-3 v11r Lite filter attribution)
+
+`scripts/clouds/oco3_lite_filters.py` (`submit_oco3_lite_filters.sbatch`) saves, per sounding, xco2_quality_flag,
+xco2_qf_bitflag (uint64, bit i = i-th entry of the qf_variables attribute, lowest bit first; checked on 2022-07), the
+simple bit flag and every filter variable -> `results/clouds/oco3/oco3_litefilt_YYYY-MM.npz`.
+`scripts/clouds/qf_attribution.py` joins them to the Lite files on sounding_id, keeps all-land soundings in the GeoCarb box
+(35 S-20 N, 85-30 W) and groups the 36 filters: scatter screen (co2/h2o ratio, dp_abp), cloud/aerosol (water and ice AOD and
+heights, dws, total/dust/sea-salt AOD), surface pressure/profile, surface, fit/signal. Reports the share of soundings
+failing any filter of a group and only that group, by hour, season, region and zone -> `results/clouds/qf_attribution_*.csv`,
+`plots/clouds/qf_attribution.png`. 5.57 M soundings, 956 days, 46.8 % fail. Humid tropics (Amazon, Guiana Shield, Chocó):
+52.5 % fail; any / sole: scatter screen 24.4 / 8.3 %, cloud/aerosol 34.2 / 12.4 %, psurf/profile 16.7 / 3.8 %, surface
+6.0 / 0.8 %, fit/signal 10.1 / 1.9 %; half the failures fail one group only. Diurnal: 79 % fail at 06 h, 45 % at 10 h,
+59 % at 15-16 h, 75 % at 17 h. The co2 ratio test (scatter) fails 43 % at 06 h, 12 % at 10 h, 36-48 % after 15 h; the
+retrieved water-cloud AOD fails 13-23 %, highest 13-15 h. Other land in the box: 45.8 % fail, led by cloud/aerosol (25.8 %) and
+surface pressure (20.2 %). `scripts/clouds/diag_qf_failures.py` is an earlier, approximate version from the Lite
+diagnostics alone (wider area).
+
+## E19. MERRA-2 meteorology and aerosol as extra predictors
+
+`scripts/clouds/merra2_hourly.py` (`submit_merra2_hourly.sbatch`) downloads hourly MERRA-2 (AER, RAD, SLV, FLX; 26 fields:
+total and species AOD, cloud fractions and optical depths by level, TQV/TQI/TQL, PS, 10 m wind, T2M, OMEGA500, CLDPRS, PBLH,
+precipitation) for every training day from Earthdata Cloud OPeNDAP (the GES DISC OPeNDAP server returns 410)
+-> `results/clouds/merra2_hourly/m2h_YYYYMMDD.nc` (1018 days). `scripts/clouds/m2_features.py` matches each window to the
+containing hour and the nearest cell; `prototype_window_predictor.py --met merra2` (tag `_m2`, `submit_train_m2.sbatch`).
+Small gains: ~7 km QF=0 AUC 0.951 -> 0.954, Brier skill 0.345 -> 0.364, hit at P >= 0.5 33 -> 35 %; none over forest. The
+useful fields are surface pressure (terrain), OC/BC/dust AOD, T2M and TQV; MERRA-2 cloud fields add nothing beyond ABI.
+
+## E20. ABI 0.5 km band-2 texture as extra predictors
+
+`scripts/clouds/abi_c02_texture.py` (`submit_abi_c02_texture.sbatch`) reads the ABI L1b C02 (0.64 µm, 0.5 km) full-disk scan
+nearest each OCO-3 window through HTTP range requests (`http_range_file.py`; ~17 MB of each 479 MB file) and computes
+reflectance mean, std, coefficient of variation, p90-p10, max and a bright-pixel fraction in ~3.5 / 7.5 / 15.5 km boxes
+-> row-aligned sidecars `windows_<shape>_<month>_c02.parquet` (38 months; 0.8 % of windows without a usable patch). Window
+globs in all scripts now match month files only (`windows_<shape>_????-??.parquet`). `prototype_window_predictor.py --c02`
+(tag `_c02`, `submit_train_c02.sbatch`). Gains are 2-3x those from MERRA-2, largest over forest:
+
+| model | AUC ABI / +M2 / +C02 | Brier skill ABI / +M2 / +C02 | hit at P >= 0.5 | forest skill ABI -> +C02 | forest hit |
+|---|---|---|---|---|---|
+| ~7 km QF=0 | .951 / .954 / .959 | .345 / .364 / .387 | 33 / 35 / 40 % | .350 -> .432 | 33 -> 48 % |
+| ~7 km selected | .965 / .967 / .971 | .606 / .622 / .645 | 76 / 77 / 80 % | .471 -> .557 | 49 -> 61 % |
+| ~7 km A-band clear | .961 / .963 / .969 | .657 / .669 / .699 | 84 / 84 / 86 % | .617 -> .707 | 75 -> 80 % |
+| ~4 km QF=0 | .952 / .955 / .960 | .435 / .454 / .480 | 54 / 55 / 59 % | .400 -> .488 | 43 -> 55 % |
+| ~4 km selected | .965 / .967 / .972 | .632 / .644 / .671 | 78 / 79 / 81 % | .468 -> .556 | 51 -> 63 % |
+
+The ~7.5 km coefficient of variation is the most important single input for ~7 km QF=0. Sub-pixel broken cloud that the
+2 km mask misses, not meteorology, limits QF=0 prediction. Pending: ~2 km runs, combined MERRA-2 + C02 runs
+(`submit_train_m2c02.sbatch`, tag `_m2_c02`), reliability and diurnal checks. Production maps would need the texture over
+the GeoCarb grid.
