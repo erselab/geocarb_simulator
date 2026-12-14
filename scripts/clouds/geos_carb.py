@@ -156,8 +156,8 @@ def geosfp_qv(day, cache_dir):
     return xr.open_dataset(out).load()
 
 
-def column(t, sim=False, product="vPRE", tmp="/tmp", qext=None):
-    """XCO2 (ppm), XCH4 (ppb, vNRT only) and PS over BOX at time t."""
+def column(t, sim=False, product="vPRE", tmp="/tmp", qext=None, co_only=False):
+    """XCO2 (ppm), XCH4 (ppb, vNRT only) and PS over BOX at time t; co_only (vNRT): XCO (ppb) and XH2O (ppm) only."""
     url = URLS[product].format(t=t)
     if product == "vNRT":
         fh = HTTPRangeFile(url)
@@ -180,14 +180,24 @@ def column(t, sim=False, product="vPRE", tmp="/tmp", qext=None):
             q = 0.0
         zl = f["ZL"][0, [0, -1], si, sj]
         assert np.nanmean(zl[0]) > np.nanmean(zl[1]), "expected level 1 = top"
-        co2 = f["CO2SIM" if sim else "CO2"][0, :, si, sj].astype(np.float64)
-        ch4 = f["CH4SIM" if sim else "CH4"][0, :, si, sj].astype(np.float64) if "CH4" in f else None
+        if co_only:
+            co = f["COSIM" if sim else "CO"][0, :, si, sj].astype(np.float64)
+            co2 = ch4 = None
+        else:
+            co2 = f["CO2SIM" if sim else "CO2"][0, :, si, sj].astype(np.float64)
+            ch4 = f["CH4SIM" if sim else "CH4"][0, :, si, sj].astype(np.float64) if "CH4" in f else None
         mb = nbytes() / 1e6
     if product != "vNRT":
         os.remove(src)
     c = np.loadtxt(os.path.join(HERE, "geos72_dak_dbk.txt"))
     w = (c[:, 0, None, None] + c[:, 1, None, None] * ps[None]) * (1 - q)
     W = w.sum(0)
+    if co_only:
+        # QW is specific humidity (kg/kg moist air); dry-air mole fraction of H2O = q/(1-q) * M_d/M_w
+        w0 = c[:, 0, None, None] + c[:, 1, None, None] * ps[None]
+        xh2o = ((q / (1 - q)) * (28.9647 / 18.01528) * w).sum(0) / W * 1e6
+        return dict(lat=lat[si], lon=lon[sj], ps=ps, xco=(co * w).sum(0) / W * 1e9, xh2o=xh2o, mbytes=mb,
+                    dry_weights=True)
     out = dict(lat=lat[si], lon=lon[sj], ps=ps, xco2=(co2 * w).sum(0) / W * 1e6, mbytes=mb)
     w0 = c[:, 0, None, None] + c[:, 1, None, None] * ps[None]  # total-air weights, for comparison
     out["xco2_totalair"] = (co2 * w0).sum(0) / w0.sum(0) * 1e6
@@ -209,6 +219,8 @@ def main():
                     help="humidity for dry-air weights when the product has none (vPRE)")
     ap.add_argument("--qv-dir", default=os.path.join(REPO, "results/clouds/geosfp"))
     ap.add_argument("--threads", type=int, default=3)
+    ap.add_argument("--co-only", action="store_true", help="vNRT: read only CO (+PS, QW) -> geoscarb_vNRT_xco_<date>.nc "
+                    "with xco (ppb, dry air) and xh2o (ppm)")
     ap.add_argument("--out-dir", default=os.path.join(REPO, "results/clouds/geoscarb"))
     a = ap.parse_args()
     T0 = time.time()
@@ -216,14 +228,17 @@ def main():
     h0, h1 = map(int, a.hours.split(","))
     times = [day + timedelta(hours=h) for h in range(h0, h1 + 1, 3)]
     os.makedirs(a.out_dir, exist_ok=True)
-    out = os.path.join(a.out_dir, f"geoscarb_{a.product}_xgas{'sim' if a.sim else ''}_{day:%Y%m%d}.nc")
+    if a.co_only and a.product != "vNRT":
+        ap.error("--co-only needs --product vNRT (vPRE has no CO)")
+    kind = "xco" if a.co_only else "xgas"
+    out = os.path.join(a.out_dir, f"geoscarb_{a.product}_{kind}{'sim' if a.sim else ''}_{day:%Y%m%d}.nc")
     qext = None
     if a.product == "vPRE" and a.qv == "geosfp":
         os.makedirs(a.qv_dir, exist_ok=True)
         qext = geosfp_qv(day, a.qv_dir)
     def safe(t):  # a 3-hourly field missing from the archive (HTTP 404): skip it
         try:
-            return column(t, a.sim, a.product, a.tmp, qext)
+            return column(t, a.sim, a.product, a.tmp, qext, a.co_only)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 print(f"  missing in archive: {t:%Y-%m-%d %H} UTC", flush=True)
@@ -236,6 +251,20 @@ def main():
     if len(res) < 2:
         raise SystemExit(f"{a.date}: fewer than 2 fields available, nothing written")
     r0 = res[0]
+    if a.co_only:
+        ds = xr.Dataset(dict(
+            xco=(("time", "lat", "lon"), np.stack([r["xco"] for r in res]).astype(np.float32),
+                 dict(units="ppb", long_name="dry-air pressure-weighted column-average CO" + (" (COSIM)" if a.sim else ""))),
+            xh2o=(("time", "lat", "lon"), np.stack([r["xh2o"] for r in res]).astype(np.float32),
+                  dict(units="ppm", long_name="dry-air pressure-weighted column-average H2O mole fraction")),
+            ps=(("time", "lat", "lon"), np.stack([r["ps"] for r in res]).astype(np.float32), dict(units="Pa"))),
+            coords=dict(time=np.array(times, dtype="datetime64[ns]"), lat=r0["lat"], lon=r0["lon"]))
+        ds.attrs.update(source=URLS[a.product].split("{")[0], product=a.product, script=os.path.relpath(__file__, REPO),
+                        weights="delp*(1-QW), delp from scripts/clouds/geos72_dak_dbk.txt")
+        ds.to_netcdf(out, encoding={k: {"zlib": True} for k in ds.data_vars})
+        print(f"wrote {out}: {len(times)} times, XCO {float(ds.xco.min()):.0f}-{float(ds.xco.max()):.0f} ppb, "
+              f"{sum(r['mbytes'] for r in res) / 1e3:.1f} GB read ({time.time() - T0:.0f} s)", flush=True)
+        return
     wtxt = "dry-air" if res[0]["dry_weights"] else "total-air"
     data = dict(xco2=(("time", "lat", "lon"), np.stack([r["xco2"] for r in res]).astype(np.float32),
                       dict(units="ppm", long_name=f"{wtxt} pressure-weighted column-average CO2"
