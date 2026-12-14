@@ -22,6 +22,35 @@ Source: ABI ACM monthly x half-hour LST climatology, Dec 2021 - Nov 2022 (docs/C
 Training data: OCO-3 Dec 2021 - Dec 2024 (gap mid-Oct 2023 to mid-Jul 2024) with GOES-16, plus Feb-Sep 2026 with GOES-19; 38 months.
 :::
 
+# Each target is a block of OCO-3 soundings
+
+*Figure.* OCO-3 has 8 footprints across track (~1.7 km each) in every ~2.3 km frame along track. Each GeoCarb-size target is a fixed, non-overlapping window of 1, 2, 4 or 12 soundings (~2, 3, 4, 7 km). A window is clear only if every sounding in it passes the screen. So the same illustrative cloud pattern (a–d) leaves 39 of 48 single soundings clear but 1 of 4 7 km windows. e) Training windows over land and the observed QF = 0 pass rate.
+
+![](P/oco3_window_schematic.png)
+
+::: notes
+Windows: prototype_window_predictor.windows_of, fixed non-overlapping grid (frames 3k..3k+2, footprints 1-4 / 5-8 for 3x4); windows with any sounding missing are dropped. Counts from results/clouds/models/window_inst_qf0_all*_c02.json. Figure script: scripts/clouds/plot_oco3_window_schematic.py.
+:::
+
+# Named regions
+
+:::::: columns
+::: column
+![](P/region_map.png)
+:::
+::: column
+*Figure.* The six forest regions and the study domain used throughout. Green: MODIS evergreen broadleaf forest ≥ 70 %.
+
+"Humid tropics" (blue, regions 2–5) is the grouping on the QF-attribution and threshold-sweep slides; the rest of the domain is "other land".
+
+Forest statistics (diurnal cycle, Sentinel-2 comparison) use only the green cells inside each box. The humid-tropics split uses whole boxes.
+:::
+::::::
+
+::: notes
+Boxes: plot_tropical_forests_americas.REGIONS. Figure script: scripts/clouds/plot_region_map.py.
+:::
+
 # Clear fraction falls with footprint size
 
 *Figure.* ABI clear-sky-mask climatology for four months of 2022 (daytime, SZA < 80°). Over land, the share of fully clear footprints falls from 36–53 % at 2 km to 23–38 % at 10 km. Strict = every pixel clear; lenient = "probably clear" allowed; buffer = strict plus a clear one-pixel ring. ISCCP-H (squares, 10 km) lies between strict and lenient over land, but well above ABI over ocean.
@@ -50,6 +79,22 @@ Training data: OCO-3 Dec 2021 - Dec 2024 (gap mid-Oct 2023 to mid-Jul 2024) with
 ::: notes
 scikit-learn HistGradientBoostingClassifier, max_leaf_nodes 63, min_samples_leaf 100, l2 1.0, early stopping. Saved models: results/clouds/models/window_inst_<target>_<size>_c02.joblib.
 :::
+
+# Model inputs kept in the final model
+
+*Figure.* The 49 inputs of every final model (all three targets, all four sizes), computed for each window from the ABI scan nearest in time and from fixed surface data. On held-out days the ABI mask matters most (AUC drop 0.025–0.071 when shuffled). Each target then leans on its own input: land fraction for A-band clear, 2.1 µm albedo × cos SZA for selected, and band-2 texture for QF = 0 (largest at 7 km).
+
+![](P/feature_table_kept.png)
+
+::: notes
+Feature list read from results/clouds/models/window_inst_qf0_all_c02.joblib (identical for every target and size). Importances: grouped permutation importance on held-out days (E22). Figure script: scripts/clouds/plot_feature_table.py.
+:::
+
+# Inputs tried and not kept
+
+*Figure.* Inputs tested and left out of the final models. The monthly ABI climatology was the first model's only cloud information; the scan at overpass replaced it. MERRA-2 adds little because ABI already sees the clouds, and its useful fields (surface pressure, OC/BC/dust AOD, T2M, TQV) mostly duplicate terrain and season. Dropping the wide-context ABI boxes (footprint-scale inputs only) cost 0.02–0.04 Brier skill, so they stay.
+
+![](P/feature_table_dropped.png)
 
 # Clear rate and model skill vs footprint size
 
@@ -82,11 +127,15 @@ ECE is 0.2–0.4 points for every model. Windows given P < 0.05 pass at most 1.2
 :::
 ::::::
 
-# Consistent with Sentinel-2 cloud-free fractions
+# Sentinel-2 cloud-free lies between A-band clear and QF = 0
 
-*Figure.* Cloud-free fraction at 10–11 LST over forest, by month: Sentinel-2 at 200 m and 2 km (Frankenberg et al. 2024), OCO-3 A-band clear at 2–7 km, OCO-3 single-sounding QF = 0, and ABI. Seasonal patterns agree (Spearman 0.57–0.82). The A-band test and ABI pass footprints with shallow cumulus that 10 m Sentinel-2 rejects: Eastern Amazon in July, OCO-3 2 km 68 %, S2 2 km 40 %, single-sounding QF = 0 only 36 %. The QF = 0 models are the like-for-like yield.
+*Figure.* Fully cloud-free 2 km footprints seen at 10 m by Sentinel-2 (Frankenberg et al. 2024, 2018–21), against single OCO-3 soundings over forest at 10–11 LST. Passing the A-band screen overstates cloud-free in every region-month (median 6.9×): Sentinel-2 catches shallow cumulus that the A-band test and the 2 km ABI mask miss. QF = 0 is below Sentinel-2 in 82 % of region-months, because it also removes scenes for aerosol and retrieval reasons. So we count usable scenes with the QF = 0 models.
 
-![](P/frankenberg_comparison.png)
+![](P/sentinel2_bracket.png)
+
+::: notes
+Data: results/clouds/frankenberg_comparison.csv (scripts/clouds/frankenberg_comparison.py); figure scripts/clouds/plot_sentinel2_bracket.py. Right panel: 34 region-months with >= 5 OCO-3 overpass days. Seasonal patterns agree across all six regions (Spearman 0.57-0.82); full six-region comparison with 2-7 km windows: plots/clouds/frankenberg_comparison.png. Sentinel-2 years (2018-21) differ from OCO-3 (Dec 2021 onward), so single months can cross (Eastern Amazon May-June QF=0 above Sentinel-2). Median QF=0 / Sentinel-2 ratio 0.2.
+:::
 
 # Why selected OCO-3 soundings fail QF = 0
 
@@ -182,6 +231,7 @@ At 2–3 km nearly all land is covered. The cost is a somewhat higher error per 
 # Summary
 
 - Clear footprints are a **morning** phenomenon: they peak at 08–10 LST and drop 2–5× by early afternoon; the dry-season southern Amazon dominates the yield
+- A passing cloud screen is not cloud-free: Sentinel-2 cloud-free lies between OCO-3 A-band clear and QF = 0, so yields use QF = 0
 - Clear fraction falls steadily with footprint size; usable (QF = 0) forest windows: **4.3 % at ~2 km vs 1.6 % at ~7 km**
 - An instantaneous-ABI model gives calibrated P(pass) at 2–7 km (ECE 0.2–0.4 points, AUC ≈ 0.96) and transfers across years and from GOES-16 to GOES-19
 - Expected usable soundings per cell and hour: $\;n_u=P_{\mathrm{QF}=0}(\mathbf{x})\,n_{\mathrm{fp}}$, so 1° coverage at 09–14 LST rises from 16 % (7 km) to 35 % (2 km) at a one-look error of $\sigma_{1^\circ}\approx 0.1$–$0.3$ ppm
