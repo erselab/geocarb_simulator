@@ -58,3 +58,22 @@ for a_ in ax:
 out = os.path.join(REPO, "plots", "clouds", "clear_rate_skill_vs_size.png")
 fig.savefig(out, dpi=200)
 print(out)
+
+# Pass rate alone (for the slide that pairs with plots/clouds/sharpness_vs_size.png)
+fig2, ax = plt.subplots(figsize=(7.5, 4.2), constrained_layout=True)
+for t in TARGETS:
+    a, f = RATE[t]
+    ax.plot(SIZE, a, "-o", color=COL[t], lw=2, ms=7)
+    ax.plot(SIZE, f, "--s", color=COL[t], lw=2, ms=6, mfc="white")
+    ax.annotate(t, (7, a[-1]), xytext=(6, 0), textcoords="offset points", va="center", fontsize=10)
+ax.set(title="Windows passing (observed OCO-3, Dec 2021–Sep 2026)", ylabel="% of land windows", ylim=(0, 42))
+ax.legend(handles=[Line2D([], [], color="0.3", ls="-", marker="o", label="all land"),
+                   Line2D([], [], color="0.3", ls="--", marker="s", mfc="white", label="forest (EBF ≥ 70 %)")],
+          frameon=False, loc="upper right", fontsize=9)
+ax.set_xticks(SIZE, ["~2", "~3", "~4", "~7"])
+ax.set_xlim(1.5, 9.3)
+ax.set_xlabel("footprint size (km)")
+ax.grid(alpha=0.3)
+out2 = os.path.join(REPO, "plots", "clouds", "clear_rate_vs_size.png")
+fig2.savefig(out2, dpi=200)
+print(out2)

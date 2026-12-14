@@ -96,14 +96,29 @@ Feature list read from results/clouds/models/window_inst_qf0_all_c02.joblib (ide
 
 ![](P/feature_table_dropped.png)
 
-# Clear rate and model skill vs footprint size
+# Clear windows get rarer as the footprint grows
 
-*Figure.* Left: observed OCO-3 pass rate for the three nested targets. Over forest only 1.6 % of ~7 km windows reach QF = 0, against 4.3 % of ~2 km footprints. Middle and right: cross-validated Brier skill score. Adding ABI 0.5 km band-2 texture (solid) to the cloud mask (dotted) adds 0.03–0.05 over all land and 0.06–0.09 over forest. QF = 0 at 7 km is the hardest target: sub-footprint broken cloud limits it, not meteorology (MERRA-2 adds ≤ 0.02).
+:::::: columns
+::: column
+![](P/clear_rate_vs_size.png)
+:::
+::: column
+*Figure.* Observed share of OCO-3 land windows passing each target, Dec 2021–Sep 2026; solid all land, dashed forest.
 
-![](P/clear_rate_skill_vs_size.png)
+Every target falls with size, because every sounding in a window must pass.
+
+Over forest only 1.6 % of ~7 km windows reach QF = 0, against 4.3 % of ~2 km footprints.
+:::
+::::::
+
+# QF = 0 becomes harder to predict at larger sizes
+
+*Figure.* Held-out predictions of the final texture models. a) Windows that passed QF = 0 get confident probabilities at ~2 km (74 % at P ≥ 0.5) but hedged ones at ~7 km (40 %): all 12 soundings must clear sub-pixel cloud, aerosol and retrieval checks that the inputs barely see. b) A-band clear stays decisive at every size (85–86 % at P ≥ 0.5). c) Summed probabilities match observed totals within 3 %, so counts and coverage are unaffected.
+
+![](P/sharpness_vs_size.png)
 
 ::: notes
-Numbers from E14/E17 (rates, Dec 2021 - Sep 2026) and E22 (complete texture CV). Figure script: scripts/clouds/plot_clear_rate_skill_vs_size.py.
+Brier skill score, ABI mask only -> + band-2 texture (all land; forest EBF >= 70 in brackets). A-band clear: 2 km .652->.684 (.603->.663), 3 km .654->.688, 4 km .659->.697, 7 km .657->.699 (.617->.707). Selected: 2 km .637->.669, 7 km .606->.645 (.471->.557). QF=0: 2 km .529->.572 (.428->.513), 3 km .487->.530, 4 km .435->.480, 7 km .345->.387 (.350->.432). Texture adds most at 7 km and over forest. Forest QF=0 share of passing windows at P >= 0.5: 58 / 56 / 55 / 48 %; sum P / observed 0.94-1.00. Figures: scripts/clouds/plot_sharpness_vs_size.py (held-out CV predictions), plot_clear_rate_skill_vs_size.py.
 :::
 
 # The model keeps the diurnal cycle; raw ABI does not
