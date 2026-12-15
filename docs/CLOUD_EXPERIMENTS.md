@@ -440,3 +440,30 @@ sum(n / sigma^2), sigma histograms by forest / other and LST). `summarize_geocar
   random error is ~0.1-0.3 ppm XCO2 at every size (more soundings offset noisier ones): smaller footprints win on
   coverage. Maps compare sizes on the same looks (median over all 08-16 LST looks, empty looks counted as missing).
 - Not yet: full-physics check of sigma(SNR) with the repo retrieval; correlated / systematic errors; a scan schedule.
+
+## E24. Full-physics check of sigma(SNR): nonlinear 1D GERT retrievals (v3)
+
+`scripts/clouds/geocarb_1d_retrieval.py` (`submit_geocarb_1d.sbatch`): 1D GERT retrievals with aerosol scattering on
+clear scenes from E9, 4 footprint sizes (1x1, 1x2, 2x2, 3x4 ~ 2/3/4/7 km) x 4 integration times (5-40 s), 336 files,
+26,880 retrievals per run. No slit, keystone or PSF. Each retrieval reports its own posterior sigma (no linear
+error analysis) and its SNR. Four runs: scale-factor or `--state profile`, median or ginput (`--prior ginput --sa acos`)
+prior. v3 flags (GERT 24f2e78): `--log-tau --conv dx_norm --dx-tol 0.1 --height-fd 1000 --fd-central --max-step 0.5
+--max-iter 100`; prior ln(tau) = ln 0.05, sigma 2. Output `results/clouds/geocarb_1d_{,profile_}{scatter,ginput}_v3`.
+- Convergence 91.7-92.9 % (old runs) -> 99.8-99.9 %. The old failures sat at the lowest and highest optical depths
+  (17-22 % failed); now <= 0.4 % in every tau bin. Median chi2 0.996, 4-5 iterations. Old failures came from a
+  step function in GERT's single-scatter height dependence and the linear tau clamp.
+- Paired with the old runs (converged in both): posterior sigma unchanged (median ratio 1.00-1.01, all gases and
+  sizes), error SD and bias unchanged. `compare_geocarb_1d.py` -> `plots/clouds/geocarb_1d_compare_*_old_vs_v3.png`.
+- Median XCO2 sigma at 10 s, ~7 km / ~2 km: scale-factor 0.49 / 1.57 ppm (both priors); profile 0.83 / 1.80 ppm
+  (median prior), 0.56 / 1.43 ppm (ginput prior). The E23 SNR parametrisation gives 0.63-0.73 / 1.68-1.93 ppm, inside
+  the 1D range, so E23's coverage-vs-precision conclusion stands. (Different scene samples: E23 uses all usable
+  footprints; the 1D runs use a sample of clear E9 scenes.)
+- sigma vs SNR (`plot_geocarb_1d_snr_precision.py` -> `geocarb_1d_snr_precision_v3_{median,ginput}.png`):
+  scale-factor runs follow ~1/SNR (fitted slope -0.93 XCO2); profile runs flatten (-0.62) as the prior takes over at
+  high SNR and low-SNR XCH4/XCO approach their prior sigma.
+- Gaussian check (z = error / sigma): scale-factor z SD 0.96-1.0 (median prior), 0.98-1.12 (ginput; 3x4 1.12-1.26,
+  pre-existing). Profile runs z SD ~0.79 (median) / ~0.87 (ginput) for XCO2: posterior sigma is conservative by
+  15-25 %, unchanged from the old runs (prior covariance vs truth variability, not convergence).
+- Scale vs profile (median prior, same scenes): XCO2 sigma x1.46 in the profile state, but actual error SD equal
+  (1.06 vs 1.04 ppm); XCH4/XCO actual error SD 25-28 % lower in the profile state.
+- Plots: `geocarb_1d_sigma<run>.png`, `geocarb_1d_zdist<run>.png`, `geocarb_1d_profiles_{examples,stats,aerosol}v3_*.png`.

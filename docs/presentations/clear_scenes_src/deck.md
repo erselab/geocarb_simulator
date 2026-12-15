@@ -234,4 +234,4 @@ At 2–3 km nearly all land is covered. The cost is a somewhat higher error per 
 - Clear fraction falls steadily with footprint size; usable (QF = 0) forest windows: **4.3 % at ~2 km vs 1.6 % at ~7 km**
 - An instantaneous-ABI model gives calibrated P(pass) at 2–7 km (ECE 0.2–0.4 points, AUC ≈ 0.96) and transfers across years and from GOES-16 to GOES-19
 - Expected usable soundings per cell and hour: $\;n_u=P_{\mathrm{QF}=0}(\mathbf{x})\,n_{\mathrm{fp}}$, so 1° coverage at 09–14 LST rises from 16 % (7 km) to 35 % (2 km) at a one-look error of $\sigma_{1^\circ}\approx 0.1$–$0.3$ ppm
-- **Next:** check σ(SNR) with full-physics 1D retrievals (running); add correlated error and a scan schedule
+- Full-physics 1D retrievals agree with σ(SNR): XCO₂ 0.5–0.8 ppm (~7 km) and 1.4–1.8 ppm (~2 km) at 10 s. **Next:** correlated error and a scan schedule
