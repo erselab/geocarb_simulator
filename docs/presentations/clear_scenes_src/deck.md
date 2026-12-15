@@ -59,7 +59,7 @@ Boxes: plot_tropical_forests_americas.REGIONS. Figure script: scripts/clouds/plo
 
 # Clear skies peak in the morning over tropical forest
 
-*Figure.* ABI 6 km clear fraction by local solar time, Dec 2021–Nov 2022, forest cells (evergreen broadleaf ≥ 70 %); line = strict, shading = up to lenient. Hours are shown only where OCO-3 sampling is adequate. Clear scenes peak at 08–10 LST and fall 2–5× by early afternoon. The dry season dominates: Eastern Amazon JJA is 56 % clear at 08–09 LST and 30 % at 12–13 LST. Chocó never exceeds ~10 %.
+*Figure.* ABI 6 km clear fraction by local solar time, Dec 2021–Nov 2022, forest cells (evergreen broadleaf ≥ 70 %); line = strict, shading = up to lenient. Hours are shown only where OCO-3 sampling (all 38 training months, Dec 2021–Sep 2026) is adequate and the solar zenith angle is below 70°. Clear scenes peak at 08–10 LST and fall 2–5× by early afternoon. The dry season dominates: Eastern Amazon JJA is 56 % clear at 08–09 LST and 30 % at 12–13 LST. Chocó never exceeds ~10 %.
 
 ![](P/forest_americas_diurnal.png)
 

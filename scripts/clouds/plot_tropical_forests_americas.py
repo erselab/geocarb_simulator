@@ -2,10 +2,12 @@
 """Clear-footprint statistics over the tropical forests of the Americas, by region and season.
 
 Uses the outputs of abi_clear_footprints.py (GOES-16 ABI) and
-oco3_aband_soundings.py (OCO-3 2022). Regions are lat/lon boxes intersected with a forest mask: grid cells whose
+oco3_aband_soundings.py (OCO-3: every month on disk, i.e. all model-training years,
+Dec 2021 - Dec 2024 and Feb - Sep 2026). Regions are lat/lon boxes intersected with a forest mask: grid cells whose
 MODIS MCD12C1 2022 evergreen-broadleaf (IGBP 2) cover is at least --ebf-min percent (modis_forest_mask.py); OCO-3
 soundings use the 0.05 deg MODIS cell they fall in.
-Seasons sum three months: DJF = Dec 2021 + Jan + Feb 2022, MAM, JJA, SON 2022. (ISCCP-H was dropped: ABI covers
+ABI seasons sum three months: DJF = Dec 2021 + Jan + Feb 2022, MAM, JJA, SON 2022. OCO-3 seasons pool the same
+calendar months of every year. (ISCCP-H was dropped: ABI covers
 the Americas at footprint scale and 10-min resolution.)
 
 Outputs:
@@ -89,6 +91,10 @@ def main():
     abi = load_abi(a.in_dir)
     oco3 = load_oco3(a.in_dir, a.sza_max)
     oco3 = oco3[oco3["mode"].isin(["ND", "GL"])].reset_index(drop=True)
+    _ut = pd.to_datetime(oco3.t, unit="s", utc=True)
+    _ym = sorted(set(zip(_ut.dt.year, _ut.dt.month)))
+    oco3_lbl = f"OCO-3 {pd.Timestamp(*_ym[0], 1):%b %Y}–{pd.Timestamp(*_ym[-1], 1):%b %Y} ({len(_ym)} months)"
+    print(oco3_lbl, len(oco3), "ND/GL soundings")
     g = next(iter(abi.values()))
     alat, alon = g.lat.values, g.lon.values
     ebf = xr.open_dataset(a.landcover).ebf
@@ -152,7 +158,7 @@ def main():
                     rows.append(dict(region=name, month=mo, season=SEASON[mo], source="ABI 2022", size_km=km,
                                      definition=d, clear_frac=float(day[d].sel(size=k) / day.valid.sel(size=k))))
             o = oco3[osel & (oco3.month == mo)]
-            rows.append(dict(region=name, month=mo, season=SEASON[mo], source="OCO-3 2022 ABP", size_km=np.nan,
+            rows.append(dict(region=name, month=mo, season=SEASON[mo], source="OCO-3 ABP", size_km=np.nan,
                              definition="cloud_flag_abp", clear_frac=float((o.cloud == 0).mean()) if len(o) else np.nan,
                              n=len(o)))
             tw = np.isin(tot.hour.values // 1 + 0.5, list(trusted[mo]))
@@ -239,7 +245,7 @@ def main():
           Patch(color="k", alpha=0.15, label="… up to 6 km lenient"),
           ]
     fig.legend(handles=h, loc="lower center", ncol=8, fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.025))
-    fig.text(0.5, 0.008, f"Shown only for local hours where pooled-forest OCO-3 has ≥{a.trust_days} overpass days "
+    fig.text(0.5, 0.008, f"Shown only for local hours where pooled-forest {oco3_lbl} has ≥{a.trust_days} overpass days "
              f"and a 90% day-bootstrap interval ≤ {a.trust_ci:.0f} pts, median SZA < {a.trust_sza:.0f}° (see forest_americas_oco3_window.png)",
              ha="center", fontsize=8.5, style="italic")
     fig.suptitle(f"Diurnal cycle of clear footprints over tropical forest regions of the Americas (EBF ≥ {a.ebf_min:.0f}% cells)")
@@ -264,7 +270,7 @@ def main():
         ax.grid(alpha=0.3)
     axes[0].set_ylabel("clear (%)")
     axes[0].legend(fontsize=7.5, loc="upper right")
-    fig.suptitle(f"OCO-3 vs ABI over all forest cells of the Americas (EBF ≥ {a.ebf_min:.0f}%); grey = trusted hours "
+    fig.suptitle(f"{oco3_lbl} vs ABI 2022 over all forest cells of the Americas (EBF ≥ {a.ebf_min:.0f}%); grey = trusted hours "
                  f"(≥{a.trust_days} overpass days, CI ≤ {a.trust_ci:.0f} pts, SZA < {a.trust_sza:.0f}°); numbers = overpass days")
     fig.tight_layout()
     fig.savefig(os.path.join(a.plot_dir, "forest_americas_oco3_window.png"), dpi=150)
