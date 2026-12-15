@@ -87,6 +87,38 @@ from geocarb_gert.radiometry import geocarb_noise_model_multi  # noqa: E402
 from geocarb_gert.scene import reference_atmosphere  # noqa: E402
 from geocarb_gert import aerosol_mie  # noqa: E402
 
+LOG_TAU_PRIOR, LOG_TAU_SIG = np.log(0.05), 2.0   # --log-tau: ln(AOD) prior 0.05, x/÷ e^2 (1 sigma 0.007-0.37)
+
+
+def log_tau_element():
+    return StateElement("log_tau_aerosol", float(LOG_TAU_PRIOR), LOG_TAU_SIG, 1e-3, "log_tau_aerosol")
+
+
+def last_dn(r):
+    """Rodgers step statistic d_n = sqrt(dx^T S_hat^-1 dx / n) of the last Gauss-Newton step (NaN if none)."""
+    d = [g["d_n"] for g in (getattr(r, "diagnostics", None) or []) if "d_n" in g]
+    return float(d[-1]) if d else np.nan
+
+
+def set_solver_opts(ret, ctx):
+    """Opt-in GERT solver switches (attributes, so older GERT checkouts ignore them unless asked)."""
+    if ctx.get("lm"):
+        ret.lm = True
+        ret.lm_gamma0 = ctx.get("lm_gamma0", 10.0)
+    if ctx.get("fd_central"):
+        ret.fd_central = True
+    if ctx.get("max_step"):
+        ret.max_step_sigma_a = ctx["max_step"]
+
+
+def oe_kwargs(ctx):
+    """Convergence settings passed to GERTRetrieval (GERT defaults unless --conv dx_norm)."""
+    kw = dict(max_iter=ctx["max_iter"])
+    if ctx.get("conv", "chisq") == "dx_norm":
+        kw.update(convergence_criterion="dx_norm", dx_tol=ctx["dx_tol"])
+    return kw
+
+
 SIZES = {"3x4": 46.9, "2x2": 15.6, "1x2": 7.8, "1x1": 3.9}   # km^2, as geocarb_precision.py
 REF_AT = 36.0 * 10.0                                         # km^2 s of the noise calibration
 BAND_ALB = ["alb_bsa_b2", "alb_bsa_b6", "alb_bsa_b7", "alb_bsa_b7"]
@@ -135,7 +167,7 @@ def xgas_weights(atm, gas):
     return h
 
 
-def profile_state(atm_p, alb_p, ps, Sa_gas=None):
+def profile_state(atm_p, alb_p, ps, Sa_gas=None, log_tau=False, height_fd=10000.0):
     """CO2 / CH4 / CO per-level VMRs + h2o scale + the same met / surface / aerosol elements as the scale state.
     Returns (StateVector, Sa) with exponential vertical correlation exp(-|d sigma| / PROFILE_CORR_SIGMA) per gas."""
     els = []
@@ -148,8 +180,8 @@ def profile_state(atm_p, alb_p, ps, Sa_gas=None):
     els += [StateElement("T_offset", 0.0, 5.0, 0.1, "T_offset"), StateElement("p_scale", 1.0, 0.01, 0.001, "p_scale")]
     els += [StateElement(f"albedo_{b}", float(a), 0.5, 1e-3, f"albedo_{b}") for b, a in enumerate(alb_p)]
     els += [StateElement(f"albedo_slope_{b}", 0.0, 1e-4, 1e-6, f"albedo_slope_{b}") for b in range(len(alb_p))]
-    els.append(StateElement("tau_aerosol", 0.05, 0.5, 1e-3, "tau_aerosol"))
-    els.append(StateElement("height_aerosol", ps - 20000.0, 15000.0, 10000.0, "height_aerosol"))
+    els.append(log_tau_element() if log_tau else StateElement("tau_aerosol", 0.05, 0.5, 1e-3, "tau_aerosol"))
+    els.append(StateElement("height_aerosol", ps - 20000.0, 15000.0, height_fd, "height_aerosol"))
     sv = StateVector(els)
     sig = np.array([e.sigma_prior for e in els], float)
     Sa = np.diag(sig ** 2)
@@ -320,11 +352,17 @@ def retrieve_one(tr, prior_gas, size_km2, tint, seed, ctx):
         T_uncert=5.0, p_uncert=0.01, albedo_uncert=0.5, albedo_slope_uncert=1e-4,
         include_tau_aerosol=True, tau_aerosol_prior=0.05, tau_aerosol_uncert=0.5,
         include_height_aerosol=True, height_aerosol_prior=tr["ps"] - 20000.0, height_aerosol_uncert=15000.0)
+    els = [log_tau_element() if (e.transform == "tau_aerosol" and ctx.get("log_tau")) else e for e in sv.elements]
+    for e in els:
+        if e.transform == "height_aerosol":
+            e.perturbation = ctx.get("height_fd", 10000.0)
+    sv = StateVector(els)
     fixed = dict(aprops)
     fixed["thickness_aerosol"] = w_true
     ret = GERTRetrieval(fm_p, y_obs, Sy_inv, sv, prior_albedo=alb_p, prior_albedo_slope=np.zeros(4),
-                        analytical_jacobians=True, max_iter=ctx["max_iter"], verbose=False,
+                        analytical_jacobians=True, verbose=False, **oe_kwargs(ctx),
                         aerosol_props=fixed, backtracking=True)
+    set_solver_opts(ret, ctx)
     t0 = time.time()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -337,7 +375,7 @@ def retrieve_one(tr, prior_gas, size_km2, tint, seed, ctx):
         return atm_p.column_xgas(gas) * fac * scale
     out = dict(names=names, x_ret=x, x_prior=np.asarray(r.x_prior, float), sig_post=sig_x,
                sig_prior=np.sqrt(np.diag(r.Sa)), chisq=float(r.chisq_reduced), iters=int(r.iterations),
-               converged=bool(r.converged), diverged=bool(getattr(r, "diverged", False)),
+               converged=bool(r.converged), diverged=bool(getattr(r, "diverged", False)), d_n=last_dn(r),
                dof=float(np.trace(r.A)) if r.A is not None else np.nan, sec=time.time() - t0,
                resid=(y_obs - r.y_ret).astype(np.float32), sigma=sigma.astype(np.float32),
                y_true=np.asarray(res_t.y, np.float32))
@@ -354,12 +392,14 @@ def retrieve_one(tr, prior_gas, size_km2, tint, seed, ctx):
 
 
 def _retrieve_profile(tr, atm_t, res_t, y_obs, Sy_inv, sigma, fm_p, atm_p, alb_p, aprops, w_true, ctx, Sa_gas=None):
-    sv, Sa = profile_state(atm_p, alb_p, tr["ps"], Sa_gas)
+    sv, Sa = profile_state(atm_p, alb_p, tr["ps"], Sa_gas, log_tau=ctx.get("log_tau", False),
+                           height_fd=ctx.get("height_fd", 10000.0))
     fixed = dict(aprops)
     fixed["thickness_aerosol"] = w_true
     ret = GERTRetrieval(fm_p, y_obs, Sy_inv, sv, prior_albedo=alb_p, prior_albedo_slope=np.zeros(4), Sa=Sa,
-                        analytical_jacobians=True, max_iter=ctx["max_iter"], verbose=False,
+                        analytical_jacobians=True, verbose=False, **oe_kwargs(ctx),
                         aerosol_props=fixed, backtracking=True)
+    set_solver_opts(ret, ctx)
     t0 = time.time()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -371,7 +411,7 @@ def _retrieve_profile(tr, atm_t, res_t, y_obs, Sy_inv, sigma, fm_p, atm_p, alb_p
     out = dict(names=names, x_ret=x, x_prior=np.asarray(r.x_prior, float),
                sig_post=np.sqrt(np.clip(np.diag(S), 0, None)), sig_prior=np.sqrt(np.diag(Sa)),
                chisq=float(r.chisq_reduced), iters=int(r.iterations), converged=bool(r.converged),
-               diverged=bool(getattr(r, "diverged", False)), dof=float(np.trace(A)), sec=time.time() - t0,
+               diverged=bool(getattr(r, "diverged", False)), d_n=last_dn(r), dof=float(np.trace(A)), sec=time.time() - t0,
                resid=(y_obs - r.y_ret).astype(np.float32), sigma=sigma.astype(np.float32),
                y_true=np.asarray(res_t.y, np.float32))
     snr_b = [np.abs(R) / s_ for R, s_ in
@@ -414,6 +454,20 @@ def main():
     ap.add_argument("--no-aerosol-scatter", action="store_true",
                     help="reproduce the pre-2026-12-14 runs: no aerosol phase function, so SingleScatterSolver has no "
                          "aerosol single-scatter term (extinction only; aerosol height has no effect)")
+    ap.add_argument("--log-tau", action="store_true",
+                    help="retrieve ln(AOD) (prior ln 0.05, sigma 2) instead of linear AOD; needs a GERT with the "
+                         "log_tau_aerosol transform (GERT_ROOT)")
+    ap.add_argument("--conv", choices=["chisq", "dx_norm"], default="chisq",
+                    help="GERT convergence test. chisq: reduced chi2 < 1.01 or change < 1e-4 (GERT default); dx_norm: "
+                         "Rodgers step d_n = sqrt(dx^T S^-1 dx / n) < --dx-tol")
+    ap.add_argument("--dx-tol", type=float, default=0.01)
+    ap.add_argument("--lm", action="store_true", help="Levenberg-Marquardt steps (GERT worktree) instead of backtracking")
+    ap.add_argument("--lm-gamma0", type=float, default=10.0, help="starting LM gamma (x10 on rejection, /10 on acceptance)")
+    ap.add_argument("--max-step", type=float, default=0.0,
+                    help="cap each step so no element moves > this many prior sigmas (0 = off)")
+    ap.add_argument("--fd-central", action="store_true", help="central differences for FD Jacobian columns (height)")
+    ap.add_argument("--height-fd", type=float, default=10000.0,
+                    help="finite-difference step for height_aerosol [Pa]; 1000 needs the GERT partial-layer tau_above fix")
     a = ap.parse_args()
 
     sizes = a.sizes.split(",")
@@ -431,7 +485,8 @@ def main():
 
     inst = build_geocarb_instrument()
     ctx = dict(inst=inst, nm=geocarb_noise_model_multi([0, 1, 2, 3]), max_iter=a.max_iter, state=a.state,
-               no_scatter=a.no_aerosol_scatter,
+               no_scatter=a.no_aerosol_scatter, log_tau=a.log_tau, conv=a.conv, dx_tol=a.dx_tol,
+               height_fd=a.height_fd, lm=a.lm, lm_gamma0=a.lm_gamma0, fd_central=a.fd_central, max_step=a.max_step,
                solver=VectorDOSolver() if a.solver == "ms" else SingleScatterSolver(),
                absco=gert.ABSCOTable.load_all(str(GERT_ROOT / "input/absco/absco.h5")),
                solar=gert.SolarSpectrum.load(str(GERT_ROOT / "input/solar/solar.h5")))
@@ -503,13 +558,16 @@ def main():
             "chisq": ("ret", np.array([r["chisq"] for r in rows])), "iters": ("ret", np.array([r["iters"] for r in rows])),
             "converged": ("ret", np.array([r["converged"] for r in rows])),
             "diverged": ("ret", np.array([r["diverged"] for r in rows])),
+            "d_n": ("ret", np.array([r["d_n"] for r in rows])),
             "dof": ("ret", np.array([r["dof"] for r in rows])), "sec": ("ret", np.array([r["sec"] for r in rows])),
             "resid": (("ret", "chan"), np.stack([r["resid"] for r in rows])),
             "sigma_noise": (("ret", "chan"), np.stack([r["sigma"] for r in rows])),
         },
         coords={"sv": names, "band": [w.label for w in inst.windows]},
         attrs=dict(date=a.date, chunk=a.chunk, solver=a.solver, state=a.state, prior=a.prior,
-                   aerosol_scatter=int(not a.no_aerosol_scatter), prior_xco2=prior_gas["xco2"],
+                   aerosol_scatter=int(not a.no_aerosol_scatter), log_tau=int(a.log_tau), convergence=a.conv,
+                   dx_tol=a.dx_tol, max_iter=a.max_iter, height_fd=a.height_fd, lm=int(a.lm), lm_gamma0=a.lm_gamma0, fd_central=int(a.fd_central), max_step=a.max_step,
+                   gert_root=str(GERT_ROOT), prior_xco2=prior_gas["xco2"],
                    prior_xch4=prior_gas["xch4"], prior_xco=prior_gas["xco"], script="scripts/clouds/geocarb_1d_retrieval.py",
                    note="1D GERT retrievals, no keystone; posterior sigma from each converged retrieval's S_ret"))
     for key in ("xco2", "xch4", "xco"):
