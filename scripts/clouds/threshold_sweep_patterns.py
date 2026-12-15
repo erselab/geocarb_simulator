@@ -123,8 +123,9 @@ def example(f, ti, model, box, out):
     for k, tt in enumerate(THR):  # the highest threshold each cell passes
         band[np.isnan(band) & (P >= tt)] = tt
     from matplotlib.colors import BoundaryNorm, ListedColormap
-    cols = ["#0e3d7e", "#1757ac", "#2370cd", "#338ced", "#519ced", "#6aabf1", "#84b9f3", "#9dc8f7", "#cce3fd"]
-    cmap = ListedColormap(cols[::-1])
+    # viridis, reversed (yellow at t = 0.1 -> dark purple at t = 0.9): perceptually even steps with a hue change at
+    # every step, so all nine classes stay distinguishable (a single-hue blue ramp did not)
+    cmap = ListedColormap(plt.get_cmap("viridis")(np.linspace(1.0, 0.0, len(THR))))
     norm = BoundaryNorm(np.r_[THR[::-1], 1.0001], cmap.N)
     rgba = cmap(norm(np.nan_to_num(band, nan=0.0)))
     rgba[land & np.isnan(band) & np.isfinite(P)] = (0.97, 0.97, 0.97, 1)  # land, P < 0.1
