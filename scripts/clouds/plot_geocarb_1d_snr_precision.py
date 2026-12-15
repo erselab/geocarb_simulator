@@ -42,8 +42,10 @@ def main():
 
     fig, axes = plt.subplots(len(dirs), 3, figsize=(13, 4.2 * len(dirs)), squeeze=False)
     print(f"{'run':22s} {'gas':5s} {'slope':>6s}  {'sigma*SNR/100 (median)':>22s}")
+    scat = set()                                  # aerosol_scatter attribute of each run, for the title
     for r, (d, lab) in enumerate(zip(dirs, labels)):
         ds = load(d)
+        scat.add(int(ds.attrs.get("aerosol_scatter", 0)))
         sizes = ds["size"].values
         for c, (g, glab, unit, band) in enumerate(GASES):
             ax = axes[r, c]
@@ -91,7 +93,9 @@ def main():
     h, l = axes[0, 0].get_legend_handles_labels()
     h[:4] = [Line2D([], [], ls="", marker="o", ms=6, color=SIZE_COL[s]) for s in SIZES]   # proxies, not the plotted points
     fig.legend(h, l, loc="lower center", ncol=7, frameon=False, bbox_to_anchor=(0.5, -0.01))
-    fig.suptitle("1D GERT retrievals, no aerosol scattering: posterior σ vs SNR "
+    aer = {frozenset({0}): "no aerosol scattering", frozenset({1}): "with aerosol scattering"}.get(
+        frozenset(scat), "mixed aerosol settings")
+    fig.suptitle(f"1D GERT retrievals, {aer}: posterior σ vs SNR "
                  "(all integration times 5–40 s, converged only)", fontsize=12)
     fig.tight_layout(rect=(0, 0.04, 1, 0.97))
     out = f"plots/clouds/geocarb_1d_snr_precision_{a.tag}.png"

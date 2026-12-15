@@ -152,12 +152,15 @@ def main():
     plt.close(fig)
 
     # ---------- aerosol parameters ----------
-    names = list(ds.sv.values.astype(str)); it, ih = names.index("tau_aerosol"), names.index("height_aerosol")
+    names = list(ds.sv.values.astype(str)); ih = names.index("height_aerosol")
+    log_tau = "log_tau_aerosol" in names                                    # --log-tau runs store ln(tau)
+    it = names.index("log_tau_aerosol" if log_tau else "tau_aerosol")
     fig, axes = plt.subplots(1, 2, figsize=(10, 4.6))
     for s in ("3x4", "1x1"):
         m = np.flatnonzero((size == s) & (tint == a.tint))
         sub = ds.isel(ret=m)
-        axes[0].scatter(sub.tau_o2a_true.values, sub.x_ret.values[:, it], s=9, alpha=0.5, color=PAIR_COL[s],
+        tau_ret = np.exp(sub.x_ret.values[:, it]) if log_tau else sub.x_ret.values[:, it]
+        axes[0].scatter(sub.tau_o2a_true.values, tau_ret, s=9, alpha=0.5, color=PAIR_COL[s],
                         edgecolor="none", label=SIZE_LAB[s])
         dp = (sub.ps_true.values - sub.x_ret.values[:, ih]) / 100.0          # retrieved centroid, hPa above surface
         axes[1].scatter(sub.tau_o2a_true.values, dp, s=9, alpha=0.5, color=PAIR_COL[s], edgecolor="none",
