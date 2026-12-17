@@ -84,6 +84,8 @@ from gert.rt_solver import SingleScatterSolver, VectorDOSolver  # noqa: E402
 
 from geocarb_gert.instrument import build_geocarb_instrument  # noqa: E402
 from geocarb_gert.radiometry import geocarb_noise_model_multi  # noqa: E402
+from geocarb_gert.instrument import GEOCARB_BANDS  # noqa: E402
+from gert.instrument import LinearShotNoise  # noqa: E402
 from geocarb_gert.scene import reference_atmosphere  # noqa: E402
 from geocarb_gert import aerosol_mie  # noqa: E402
 
@@ -431,6 +433,47 @@ def _retrieve_profile(tr, atm_t, res_t, y_obs, Sy_inv, sigma, fm_p, atm_p, alb_p
     return out
 
 
+# Contiguous ABSCO coverage (cm-1) of every molecule of each band (input/absco/absco.h5): the limit for widening.
+ABSCO_LIMITS = {"O2_A": (12820.0, 13300.0), "CO2_weak": (5880.0, 6400.0), "CO2_strong": (4750.0, 5005.0),
+                "CH4_CO": (4200.0, 4400.0)}
+
+
+def scaled_instrument(r_scale, wco2_um=None, wco2_ch4=False, wco2_r_scale=None):
+    """GeoCarb bands with resolving power x r_scale, at the same pixel count and channels per FWHM.
+
+    The channel spacing grows by 1/r_scale, so each band widens by 1/r_scale about its centre (clipped to the ABSCO
+    coverage, with a warning). Each pixel then collects 1/r_scale times the photons: in radiance units the
+    LinearShotNoise terms scale as N1 -> N1 r_scale, N0 -> N0 r_scale (same per-pixel read/dark electrons), and the
+    saturation radiance I_max -> I_max r_scale (same full well). wco2_r_scale (default r_scale) sets the weak CO2
+    band's own factor, for both its resolving power and its noise; wco2_um fixes that band's edges instead of
+    widening it.
+    """
+    nm0 = geocarb_noise_model_multi([0, 1, 2, 3])
+    wr = r_scale if wco2_r_scale is None else wco2_r_scale
+    if r_scale == 1.0 and wr == 1.0 and wco2_um is None and not wco2_ch4:
+        return build_geocarb_instrument(), nm0, list(GEOCARB_BANDS)
+    bands = []
+    for label, w0, w1, mols, R in GEOCARB_BANDS:
+        f = wr if label == "CO2_weak" else r_scale
+        c, hw = 0.5 * (w0 + w1), 0.5 * (w1 - w0) / f
+        lo, hi = ABSCO_LIMITS[label]
+        if label == "CO2_weak":
+            if wco2_ch4 and "ch4" not in mols:
+                mols = list(mols) + ["ch4"]
+            if wco2_um is not None:  # explicit edges (um): channel count then follows from R and the sampling
+                c, hw = 0.5 * (1e4 / wco2_um[1] + 1e4 / wco2_um[0]), 0.5 * (1e4 / wco2_um[0] - 1e4 / wco2_um[1])
+        # edges on the 0.01 cm-1 ABSCO grid (the table lookup needs exact grid points)
+        n0, n1 = max(np.ceil((c - hw) * 100 - 1e-6) / 100, lo), min(np.floor((c + hw) * 100 + 1e-6) / 100, hi)
+        if c - hw < lo or c + hw > hi:
+            print(f"  WARNING: {label} clipped to ABSCO coverage {n0:.1f}-{n1:.1f} cm-1 "
+                  f"(wanted {c - hw:.1f}-{c + hw:.1f})", flush=True)
+        bands.append((label, n0, n1, mols, R * f))
+    fs = np.array([wr if b[0] == "CO2_weak" else r_scale for b in bands], float)
+    nm = LinearShotNoise(N0=list(np.atleast_1d(nm0.N0) * fs), N1=list(np.atleast_1d(nm0.N1) * fs),
+                         I_max=list(np.atleast_1d(nm0.I_max) * fs))
+    return build_geocarb_instrument(bands=bands), nm, bands
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--date", required=True)
@@ -468,6 +511,14 @@ def main():
     ap.add_argument("--fd-central", action="store_true", help="central differences for FD Jacobian columns (height)")
     ap.add_argument("--height-fd", type=float, default=10000.0,
                     help="finite-difference step for height_aerosol [Pa]; 1000 needs the GERT partial-layer tau_above fix")
+    ap.add_argument("--wco2-band", default="",
+                    help="weak CO2 band edges in um, e.g. 1.59,1.675 (overrides the r-scale widening for that band)")
+    ap.add_argument("--wco2-r-scale", type=float, default=None,
+                    help="resolving-power (and noise) factor for the weak CO2 band only; default --r-scale")
+    ap.add_argument("--wco2-ch4", action="store_true", help="include CH4 absorption (and Jacobians) in the weak CO2 band")
+    ap.add_argument("--r-scale", type=float, default=1.0,
+                    help="resolving power x this; bands widen by 1/this about their centres at the same pixel count "
+                         "and 3 channels per FWHM; per-channel noise scaled for the wider pixel bandwidth")
     a = ap.parse_args()
 
     sizes = a.sizes.split(",")
@@ -483,8 +534,9 @@ def main():
         m = np.nanmedian(ds[k].values[:, land]) if np.isfinite(ds[k].values).any() else dflt
         prior_gas[k] = float(m) if np.isfinite(m) else dflt
 
-    inst = build_geocarb_instrument()
-    ctx = dict(inst=inst, nm=geocarb_noise_model_multi([0, 1, 2, 3]), max_iter=a.max_iter, state=a.state,
+    inst, nm, bands = scaled_instrument(a.r_scale, tuple(map(float, a.wco2_band.split(","))) if a.wco2_band else None,
+                                        a.wco2_ch4, a.wco2_r_scale)
+    ctx = dict(inst=inst, nm=nm, max_iter=a.max_iter, state=a.state,
                no_scatter=a.no_aerosol_scatter, log_tau=a.log_tau, conv=a.conv, dx_tol=a.dx_tol,
                height_fd=a.height_fd, lm=a.lm, lm_gamma0=a.lm_gamma0, fd_central=a.fd_central, max_step=a.max_step,
                solver=VectorDOSolver() if a.solver == "ms" else SingleScatterSolver(),
@@ -569,7 +621,10 @@ def main():
                    dx_tol=a.dx_tol, max_iter=a.max_iter, height_fd=a.height_fd, lm=int(a.lm), lm_gamma0=a.lm_gamma0, fd_central=int(a.fd_central), max_step=a.max_step,
                    gert_root=str(GERT_ROOT), prior_xco2=prior_gas["xco2"],
                    prior_xch4=prior_gas["xch4"], prior_xco=prior_gas["xco"], script="scripts/clouds/geocarb_1d_retrieval.py",
-                   note="1D GERT retrievals, no keystone; posterior sigma from each converged retrieval's S_ret"))
+                   note="1D GERT retrievals, no keystone; posterior sigma from each converged retrieval's S_ret",
+                   r_scale=a.r_scale, wco2_ch4=int(a.wco2_ch4),
+                   wco2_r_scale=a.r_scale if a.wco2_r_scale is None else a.wco2_r_scale,
+                   band_edges_wn="; ".join(f"{b[0]} {b[1]:.2f}-{b[2]:.2f} R={b[4]:.0f}" for b in bands)))
     for key in ("xco2", "xch4", "xco"):
         out[f"{key}_true"] = ("ret", T(key))
         for suf in ("ret", "sig", "err"):
