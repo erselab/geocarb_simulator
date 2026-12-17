@@ -512,7 +512,7 @@ def main():
     ap.add_argument("--height-fd", type=float, default=10000.0,
                     help="finite-difference step for height_aerosol [Pa]; 1000 needs the GERT partial-layer tau_above fix")
     ap.add_argument("--wco2-band", default="",
-                    help="weak CO2 band edges in um, e.g. 1.59,1.675 (overrides the r-scale widening for that band)")
+                    help="weak CO2 band edges in um, e.g. 1.59,1.675 or 1.59:1.675 (use : inside sbatch --export) (overrides the r-scale widening for that band)")
     ap.add_argument("--wco2-r-scale", type=float, default=None,
                     help="resolving-power (and noise) factor for the weak CO2 band only; default --r-scale")
     ap.add_argument("--wco2-ch4", action="store_true", help="include CH4 absorption (and Jacobians) in the weak CO2 band")
@@ -534,7 +534,7 @@ def main():
         m = np.nanmedian(ds[k].values[:, land]) if np.isfinite(ds[k].values).any() else dflt
         prior_gas[k] = float(m) if np.isfinite(m) else dflt
 
-    inst, nm, bands = scaled_instrument(a.r_scale, tuple(map(float, a.wco2_band.split(","))) if a.wco2_band else None,
+    inst, nm, bands = scaled_instrument(a.r_scale, tuple(map(float, a.wco2_band.replace(":", ",").split(","))) if a.wco2_band else None,
                                         a.wco2_ch4, a.wco2_r_scale)
     ctx = dict(inst=inst, nm=nm, max_iter=a.max_iter, state=a.state,
                no_scatter=a.no_aerosol_scatter, log_tau=a.log_tau, conv=a.conv, dx_tol=a.dx_tol,
