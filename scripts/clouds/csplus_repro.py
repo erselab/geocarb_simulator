@@ -137,7 +137,7 @@ def fetch(a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("cmd", choices=("submit", "status", "fetch"))
-    p.add_argument("--cells", nargs="+", default=[], help="lat,lon cell centres")
+    p.add_argument("--cells", nargs="+", default=[], help="lat,lon south-west corners of 1 deg cells (Frankenberg S2_<lat>_<lon> naming)")
     p.add_argument("--start", default="2021-01-01")
     p.add_argument("--end", default="2022-01-01")
     p.add_argument("--variants", nargs="+", default=["cdf"])
