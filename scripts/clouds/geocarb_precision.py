@@ -8,9 +8,13 @@ Per 0.05 deg land cell and hourly ABI scan (scan-agnostic: as if GeoCarb looked 
   scaled to footprint area A_fp and integration time t (photon-limited):
       SNR = SNR_ref sqrt(A_fp / 36 km2) sqrt(t / 10 s)
   (--scaling noise instead keeps the detector noise model: I -> I A_fp t / (36 km2 10 s) in SNR = I / sqrt(N0^2 + N1 I))
-  single-sounding random error (Moore et al. 2018 Table 1 / O'Brien et al. 2016):
-      sigma = a / (1 + b SNR^c);  XCO2 a = 10 ppm, b = 0.068, c = 0.915 (1.61 um); XCH4 a = 100 ppb, b = 0.36,
-      c = 0.852 (2.32 um)
+  single-sounding random error sigma = a / (1 + b SNR^c), SNR of the band continuum (1.61 um XCO2, 2.32 um XCH4):
+    --curve gert (default): fit to the 1D GERT nonlinear retrievals, profile state, ginput prior with ACOS
+      covariances, aerosol scattering (run profile_ginput_v3, results/clouds/geocarb_1d_snr_fits.csv, E24).
+      Over the fitted SNR range (about 50-850 at 1.61 um, 15-470 at 2.32 um) it is a power law,
+      XCO2 ~ 40.35 SNR^-0.7335 ppm, XCH4 ~ 333.2 SNR^-0.7716 ppb; below that range it is extrapolated.
+    --curve e13: Moore et al. 2018 Table 1 / O'Brien et al. 2016, XCO2 a = 10 ppm, b = 0.068, c = 0.915;
+      XCH4 a = 100 ppb, b = 0.36, c = 0.852 (written with suffix _e13)
   usable soundings: P(QF=0) of the footprint-size texture model (_c02) x number of footprints in the cell
       (cell area / A_fp); information (inverse variance) = usable soundings / sigma^2.
 Footprint sizes are the OCO-3 window sizes the P models were trained on: 3x4 6.9 x 6.8 km, 2x2 4.6 x 3.4 km,
@@ -41,8 +45,12 @@ sys.path.insert(0, HERE)
 SIZES = {"3x4": (6.9 * 6.8, ""), "2x2": (4.6 * 3.4, "_2x2"), "1x2": (2.3 * 3.4, "_1x2"), "1x1": (2.3 * 1.7, "_1x1")}
 TARGET_3X4 = {"qf0_all": "qf0_all", "clear_all": "clear12", "abp_all": "abp12"}
 REF_AREA, REF_T = 36.0, 10.0
-COEF = {"xco2": (10.0, 0.068, 0.915, "WCO2"), "xch4": (100.0, 0.360, 0.852, "CH4CO")}
-SIG_BINS = {"xco2": np.arange(0, 5.01, 0.05), "xch4": np.arange(0, 40.1, 0.4)}
+CURVES = {
+    "gert": {"xco2": (6.5641e8, 1.62674e7, 0.733506, "WCO2"), "xch4": (5.91711e14, 1.77607e12, 0.771605, "CH4CO")},
+    "e13": {"xco2": (10.0, 0.068, 0.915, "WCO2"), "xch4": (100.0, 0.360, 0.852, "CH4CO")},
+}
+COEF = CURVES["gert"]
+SIG_BINS = {"xco2": np.arange(0, 10.01, 0.05), "xch4": np.arange(0, 80.1, 0.4)}
 AGG = 5
 
 
@@ -62,7 +70,10 @@ def main():
     ap.add_argument("--in-dir", default=os.path.join(REPO, "results/clouds/geocarb_hourly"))
     ap.add_argument("--m2-dir", default=os.path.join(REPO, "results/clouds/merra2"))
     ap.add_argument("--out-dir", default=os.path.join(REPO, "results/clouds/geocarb_precision"))
+    ap.add_argument("--curve", default="gert", choices=list(CURVES), help="SNR -> sigma curve")
     a = ap.parse_args()
+    global COEF
+    COEF = CURVES[a.curve]
     T0 = time.time()
     tints = [float(x) for x in a.tint.split(",")]
     os.makedirs(a.out_dir, exist_ok=True)
@@ -146,11 +157,13 @@ def main():
         ds = ds.assign_coords({f"bin_{g}": 0.5 * (SIG_BINS[g][1:] + SIG_BINS[g][:-1])})
     ds["footprint_km2"] = ("size", np.array([SIZES[s][0] for s in sizes], np.float32))
     ds["scan_ok"] = ("time", H.scan_ok.values)
-    ds.attrs.update(date=a.date, target=a.target, variant=a.variant, scaling=a.scaling, ref_area_km2=REF_AREA,
+    ds.attrs.update(date=a.date, target=a.target, variant=a.variant, scaling=a.scaling, curve=a.curve,
+                    curve_coef=str({g: v[:3] for g, v in COEF.items()}), ref_area_km2=REF_AREA,
                     ref_tint_s=REF_T, script="scripts/clouds/geocarb_precision.py",
                     note="random error only; info = usable soundings / sigma^2; sigma units ppm (xco2), ppb (xch4)")
     enc = {v: dict(zlib=True, complevel=4) for v in ds.data_vars}
     tag = "" if (a.target == "qf0_all" and a.scaling == "sqrt") else f"_{a.target}_{a.scaling}"
+    tag += "" if a.curve == "gert" else f"_{a.curve}"
     fn = os.path.join(a.out_dir, f"precision_{a.date}{tag}.nc")
     ds.to_netcdf(fn + ".tmp", encoding=enc)
     os.replace(fn + ".tmp", fn)

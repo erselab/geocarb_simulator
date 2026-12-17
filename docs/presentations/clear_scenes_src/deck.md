@@ -200,15 +200,15 @@ Brier skill score, ABI mask only -> + band-2 texture (all land; forest EBF >= 70
 
 # From clear scenes to random-error precision
 
-- **Single sounding** (O'Brien et al. 2016; Moore et al. 2018): $\;\sigma_X=\dfrac{a}{1+b\,\mathrm{SNR}^{\,c}}$
-    - XCO₂: *a* = 10 ppm, *b* = 0.068, *c* = 0.915 (1.61 µm SNR); XCH₄: *a* = 100 ppb, *b* = 0.36, *c* = 0.852 (2.32 µm SNR)
+- **Single sounding**, fitted to full-physics 1D GERT retrievals (profile state, ginput prior, aerosol scattering): $\;\sigma_{\mathrm{XCO_2}}\approx 40\,\mathrm{SNR}_{1.61}^{-0.73}$ ppm, $\;\sigma_{\mathrm{XCH_4}}\approx 333\,\mathrm{SNR}_{2.32}^{-0.77}$ ppb
+    - Fitted over SNR ≈ 50–850 (1.61 µm) and 15–470 (2.32 µm); replaces the O'Brien et al. (2016) / Moore et al. (2018) curve
 - **Photon-limited scaling** with area *A* and time *t*: $\;\mathrm{SNR}=\mathrm{SNR}_{\mathrm{ref}}\sqrt{A/36\ \mathrm{km}^2}\,\sqrt{t/10\ \mathrm{s}}$
 - **Usable soundings** per cell: $\;n_u=P_{\mathrm{QF}=0}(\mathbf{x})\,n_{\mathrm{fp}}$; **one-look error** of a 1° box: $\;\sigma_{\mathrm{box}}=\left(\sum_i n_{u,i}/\sigma_i^2\right)^{-1/2}$
 - Random error only, independent soundings; no correlated or systematic error and no scan schedule yet
 
 # Single-sounding precision depends on area × time
 
-*Figure.* Median random error of usable (QF = 0) soundings over the 87 days, against integration time; forest solid, other land dashed. Because SNR ∝ √(area · time), the error depends only on area × time. At 10 s: XCO₂ 0.63–0.73 ppm at ~7 km and 1.7–1.9 ppm at ~2 km; XCH₄ 3.0–5.4 ppb at ~7 km. Forest is noisier because the canopy is dark at 1.6 and 2.3 µm.
+*Figure.* Median random error of usable (QF = 0) soundings over the 87 days, against integration time; forest solid, other land dashed. Because SNR ∝ √(area · time), the error depends only on area × time. At 10 s: XCO₂ 0.5–0.6 ppm at ~7 km and 1.3–1.5 ppm at ~2 km; XCH₄ 5–10 ppb at ~7 km. Forest is noisier because the canopy is dark at 1.6 and 2.3 µm.
 
 ![](P/geocarb_precision_single.png)
 
@@ -234,4 +234,4 @@ At 2–3 km nearly all land is covered. The cost is a somewhat higher error per 
 - Clear fraction falls steadily with footprint size; usable (QF = 0) forest windows: **4.3 % at ~2 km vs 1.6 % at ~7 km**
 - An instantaneous-ABI model gives calibrated P(pass) at 2–7 km (ECE 0.2–0.4 points, AUC ≈ 0.96) and transfers across years and from GOES-16 to GOES-19
 - Expected usable soundings per cell and hour: $\;n_u=P_{\mathrm{QF}=0}(\mathbf{x})\,n_{\mathrm{fp}}$, so 1° coverage at 09–14 LST rises from 16 % (7 km) to 35 % (2 km) at a one-look error of $\sigma_{1^\circ}\approx 0.1$–$0.3$ ppm
-- Full-physics 1D retrievals agree with σ(SNR): XCO₂ 0.5–0.8 ppm (~7 km) and 1.4–1.8 ppm (~2 km) at 10 s. **Next:** correlated error and a scan schedule
+- Single-sounding σ(SNR) now comes from full-physics 1D retrievals: XCO₂ 0.5–0.6 ppm (~7 km) and 1.3–1.5 ppm (~2 km) at 10 s. **Next:** correlated error and a scan schedule
