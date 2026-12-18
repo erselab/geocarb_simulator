@@ -1,0 +1,100 @@
+"""Same-day calibration of the hourly ABI cloud models against our 2022 Cloud Score+ cell values.
+
+For each 1 deg cell with a results/clouds/csplus/csplus_repro_<lat>_<lon>_2022_oco3.csv (our reproduction of the
+Frankenberg et al. 2024 method, cf_2000 from cs_cdf < 0.65), pair every Sentinel-2 date with the model's cell-mean
+clear probability at the hour nearest 10:30 LST (Sentinel-2's overpass; dropped when no hour is within 0.5 h).
+A Sentinel-2 date passes when cf_2000 > 0.02 (Frankenberg Fig. 4). For a grid of model thresholds we report the
+model pass rate, the same-day hit rate, false-alarm ratio and Heidke skill, and pick (a) the threshold that matches
+the Sentinel-2 pass rate and (b) the one with the highest Heidke skill. Coastal cells, where our reproduction differs
+from the paper's own values (5,-54 and 7,-62 by default), are left out.
+
+  python scripts/clouds/csplus_model_calibration.py
+"""
+import argparse
+import glob
+import os
+import re
+
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+MODELS = ["clear_all_1x1_c02", "qf0_all_1x1_c02"]
+
+
+def cell_of(path):
+    m = re.search(r"csplus_repro_(m?\d+)p0_(m?\d+)p0_2022_oco3\.csv$", path)
+    f = lambda s: -float(s[1:]) if s.startswith("m") else float(s)
+    return f(m.group(1)), f(m.group(2))
+
+
+def heidke(o, m):
+    a = np.sum(o & m); b = np.sum(~o & m); c = np.sum(o & ~m); d = np.sum(~o & ~m)
+    n = a + b + c + d
+    e = ((a + b) * (a + c) + (c + d) * (b + d)) / n
+    return (a + d - e) / (n - e) if n > e else np.nan
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--exclude", nargs="*", default=["5,-54", "7,-62"], help="cells (lat,lon SW corner) to leave out")
+    ap.add_argument("--s2-thr", type=float, default=0.02)
+    ap.add_argument("--min-valid", type=float, default=0.0, help="drop Sentinel-2 dates with mosaic coverage below this")
+    ap.add_argument("--out", default="results/clouds/csplus_model_calibration_2022.csv")
+    a = ap.parse_args()
+
+    excl = {tuple(float(v) for v in c.split(",")) for c in a.exclude}
+    files = sorted(glob.glob("results/clouds/csplus/csplus_repro_*_2022_oco3.csv"))
+    cells = {cell_of(f): f for f in files if cell_of(f) not in excl}
+    fs = sorted(glob.glob("results/clouds/cell_hours/abi_cell_hours_2022-??.nc"))
+    ds = xr.concat([xr.open_dataset(f)[[f"p_{m}" for m in MODELS] + ["lst", "cell_lat", "cell_lon"]].load() for f in fs],
+                   "date", data_vars="minimal", coords="minimal", compat="override")
+    idx = {(float(la), float(lo)): i for i, (la, lo) in enumerate(zip(ds.cell_lat.values, ds.cell_lon.values))}
+    dates = pd.DatetimeIndex(ds.date.values)
+
+    rows = []
+    for (la, lo), f in cells.items():
+        c = idx[(la, lo)]
+        d = pd.read_csv(f, parse_dates=["date"])
+        d = d[d.valid_frac >= a.min_valid]
+        for _, r in d.iterrows():
+            if r.date not in dates:
+                continue
+            t = dates.get_loc(r.date)
+            lst = ds.lst.values[t, :, c]
+            dl = np.abs(np.nan_to_num(lst, nan=99.0) - 10.5)
+            k = dl.argmin()
+            if dl[k] > 0.5:
+                continue
+            rows.append(dict(lat=la, lon=lo, date=r.date, valid_frac=r.valid_frac, cf_2000=r.cf_2000_cdf,
+                             lst=lst[k], **{m: ds[f"p_{m}"].values[t, k, c] for m in MODELS}))
+    df = pd.DataFrame(rows).dropna(subset=MODELS + ["cf_2000"])
+    df.to_csv(a.out, index=False)
+
+    o = df.cf_2000.values > a.s2_thr
+    print(f"{df[['lat', 'lon']].drop_duplicates().shape[0]} cells, {len(df)} same-day pairs; "
+          f"Sentinel-2 pass rate {o.mean():.3f} (cf_2000 > {a.s2_thr})")
+    for m in MODELS:
+        p = df[m].values
+        rho = pd.Series(p).corr(pd.Series(df.cf_2000.values), method="spearman")
+        thr = np.unique(np.r_[np.linspace(0.001, 0.02, 20), np.linspace(0.025, 0.3, 56)])
+        st = []
+        for th in thr:
+            mm = p > th
+            st.append((th, mm.mean(), np.sum(o & mm) / max(o.sum(), 1), np.sum(~o & mm) / max(mm.sum(), 1), heidke(o, mm)))
+        st = np.array(st)
+        im = np.argmin(np.abs(st[:, 1] - o.mean())); ih = np.nanargmax(st[:, 4])
+        print(f"  {m:20s} Spearman r(p, cf_2000) {rho:.2f}")
+        for lab, i in (("rate-matched", im), ("best Heidke", ih)):
+            th, pr, hit, far, hss = st[i]
+            print(f"    {lab:12s} thr {th:.3f}: model pass {pr:.3f}, hit {hit:.2f}, false-alarm {far:.2f}, Heidke {hss:.2f}")
+        for th0 in (0.02, 0.05, 0.007):
+            mm = p > th0
+            print(f"    thr {th0:.3f}: model pass {mm.mean():.3f}, Heidke {heidke(o, mm):.2f}")
+    per = df.assign(s2=o).groupby(["lat", "lon"]).agg(n=("s2", "size"), s2_pass=("s2", "mean"),
+                                                      **{f"{m}_mean": (m, "mean") for m in MODELS})
+    print(per.round(3).to_string())
+
+
+if __name__ == "__main__":
+    main()

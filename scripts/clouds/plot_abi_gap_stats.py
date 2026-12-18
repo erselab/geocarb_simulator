@@ -3,12 +3,20 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import argparse
+
 import pandas as pd
 
-d = pd.read_csv("results/clouds/abi_gap_stats.csv")
+ap = argparse.ArgumentParser(description=__doc__)
+ap.add_argument("--csv", default="results/clouds/abi_gap_stats.csv")
+ap.add_argument("--out", default="plots/clouds/abi_gap_sampling.png")
+ap.add_argument("--thr", nargs=2, default=["0.05", "0.007"], help="thresholds used (A-band clear, QF=0), for the labels")
+ap.add_argument("--note", default="thresholds set so each model's 10:30 pass rate matches Sentinel-2's (0.39)")
+a = ap.parse_args()
+d = pd.read_csv(a.csv)
 INK, MUTED, BLUE, VERM, GREY = "#222222", "#666666", "#0072B2", "#D55E00", "#333333"
-M = [("clear_all_1x1_c02", "Model: A-band clear, ~2 km (threshold 0.05)", BLUE),
-     ("qf0_all_1x1_c02", "Model: OCO-3 QF=0, ~2 km (threshold 0.007)", VERM)]
+M = [("clear_all_1x1_c02", "Model: A-band clear, ~2 km (threshold " + a.thr[0] + ")", BLUE),
+     ("qf0_all_1x1_c02", "Model: OCO-3 QF=0, ~2 km (threshold " + a.thr[1] + ")", VERM)]
 S = [("five_day", "Every 5 days\nat 10:30"), ("daily", "Daily\nat 10:30"),
      ("three_daily", "3 a day\n9, 12, 15 h"), ("hourly", "Hourly\n8-16 h")]
 plt.rcParams.update({"font.size": 10, "axes.edgecolor": "#BBBBBB", "xtick.color": MUTED, "ytick.color": MUTED,
@@ -48,7 +56,7 @@ bx.set_xlabel("Sentinel-2, 2018-21 (days)")
 bx.set_ylabel("Model, 5-day sampling at 10:30, 2022-25 (days)")
 bx.set_title("Same statistic per cell at Sentinel-2 sampling", loc="left", fontsize=10, color=INK)
 bx.legend(frameon=False, fontsize=8.5, loc="upper left")
-fig.text(0.01, 0.01, "A look passes when the cell-mean clear probability exceeds the threshold; thresholds set so each model's 10:30 pass rate "
-         "matches Sentinel-2's (0.39). Different years: Sentinel-2 2018-21, ABI models 2022-25.", fontsize=8, color=MUTED)
+fig.text(0.01, 0.01, "A look passes when the cell-mean clear probability exceeds the threshold; " + a.note +
+         ". Different years: Sentinel-2 2018-21, ABI models 2022-25.", fontsize=8, color=MUTED)
 fig.tight_layout(rect=(0, 0.03, 1, 1))
-fig.savefig("plots/clouds/abi_gap_sampling.png", dpi=150)
+fig.savefig(a.out, dpi=150)
