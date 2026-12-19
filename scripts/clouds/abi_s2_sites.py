@@ -124,10 +124,14 @@ def scan_job(item):
                 continue
             out[f"p_{name}"] = d["model"].predict_proba(
                 np.column_stack([np.asarray(X[f], np.float32) for f in d["features"]]))[:, 1].astype(np.float32)
+        if G.get("save_features"):   # the model inputs themselves, prefixed f_ (abi_cell_pixels.py --save-features)
+            for f in sorted({f for d in G["models"].values() for f in d["features"]}):
+                if f in X:
+                    out[f"f_{f}"] = np.asarray(X[f], np.float32)
         out["abi6_clear"] = F["abi6_clear"]
         acm_c = F["inst_acm_c"]
         out["abi2_clear"] = np.where(np.isfinite(acm_c), (acm_c == 0).astype(np.float32), np.nan)
-        print(f"  {tn:%Y-%m-%d %H:%M} {n:,} cells, {len(out) - 2} models ({time.time() - t0:.0f} s)", flush=True)
+        print(f"  {tn:%Y-%m-%d %H:%M} {n:,} cells, {sum(k.startswith('p_') for k in out)} models ({time.time() - t0:.0f} s)", flush=True)
         return key, dict(cells=cells[m], **out)
     except Exception as e:  # noqa: BLE001
         print(f"  scan {os.path.basename(key)} failed: {e!r}", flush=True)

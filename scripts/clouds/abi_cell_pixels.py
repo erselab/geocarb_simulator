@@ -45,6 +45,7 @@ def main():
     ap.add_argument("--cell", help="lat,lon: only this cell from --cases-csv (for array jobs)")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS[:2]))
     ap.add_argument("--lst", type=float, default=10.5, help="target local solar time at the cell centre (h)")
+    ap.add_argument("--save-features", action="store_true", help="also write the model inputs (columns f_<feature>)")
     ap.add_argument("--out", default=os.path.join(REPO, "results/clouds/csplus/abi_cell_pixels_cases.csv"))
     a = ap.parse_args()
     if a.cases_csv:
@@ -98,7 +99,7 @@ def main():
         static = {f"modis_{v}_pct": modis.lc[v] for v in ("ebf", "forest", "water")}
         static.update({f"alb_{v}": modis.raw[v] for v in ("bsa_b2", "bsa_b6", "bsa_b7", "wsa_b7", "snow_pct")})
         static["alb_quality"] = modis.raw["quality"]
-        G.update(LA=LA, LO=LO, tmp=tmp, crop=crop, static=static, models=models,
+        G.update(LA=LA, LO=LO, tmp=tmp, crop=crop, static=static, models=models, save_features=a.save_features,
                  need_c02=any(f.startswith("c02_") for f in feats))
         S2S._init()
         try:
@@ -115,10 +116,10 @@ def main():
                                lat=LA.ravel()[c].round(3), lon=LO.ravel()[c].round(3)))
         for k in o:
             if k != "cells":
-                df[k] = np.round(o[k], 4)
+                df[k] = np.round(o[k], 5) if k.startswith("f_") else np.round(o[k], 4)
         rows.append(df)
         print(f"{case}: scan {AF.scan_mid(key):%H:%M} UTC, {len(df)} points, "
-              + ", ".join(f"{k} {np.nanmean(o[k]):.3f}" for k in o if k != "cells"), flush=True)
+              + ", ".join(f"{k} {np.nanmean(o[k]):.3f}" for k in o if k.startswith("p_")), flush=True)
     os.rmdir(tmp)
     out = pd.concat(rows, ignore_index=True)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
