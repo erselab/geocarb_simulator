@@ -58,7 +58,8 @@ bx.set_xlabel("Sentinel-2, 2018-21 (days)")
 bx.set_ylabel("Model, 5-day sampling at 10:30, 2022-25 (days)")
 bx.set_title("Same statistic per cell at Sentinel-2 sampling", loc="left", fontsize=10, color=INK)
 bx.legend(frameon=False, fontsize=8.5, loc="upper left")
-fig.text(0.01, 0.01, "A look passes when the cell-mean clear probability exceeds the threshold; " + a.note +
-         ". Different years: Sentinel-2 2018-21, ABI models 2022-25.", fontsize=8, color=MUTED)
-fig.tight_layout(rect=(0, 0.03, 1, 1))
+import textwrap
+fig.text(0.01, 0.01, textwrap.fill("A look passes when the cell-mean clear probability exceeds the threshold; " + a.note +
+         ". Different years: Sentinel-2 2018-21, ABI models 2022-25.", 190), fontsize=8, color=MUTED)
+fig.tight_layout(rect=(0, 0.05, 1, 1))
 fig.savefig(a.out, dpi=150)
