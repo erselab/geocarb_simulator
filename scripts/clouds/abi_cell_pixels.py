@@ -40,11 +40,20 @@ from geocarb_clear_snr_grid import BOX, Modis  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cases", nargs="+", required=True, help="lat,lon,YYYY-MM-DD (south-west corner)")
+    ap.add_argument("--cases", nargs="*", default=[], help="lat,lon,YYYY-MM-DD[,HH:MM UTC] (south-west corner)")
+    ap.add_argument("--cases-csv", help="CSV with cell_lat, cell_lon, date[, time_utc] (e.g. Sentinel-2 sensing times)")
+    ap.add_argument("--cell", help="lat,lon: only this cell from --cases-csv (for array jobs)")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS[:2]))
     ap.add_argument("--lst", type=float, default=10.5, help="target local solar time at the cell centre (h)")
     ap.add_argument("--out", default=os.path.join(REPO, "results/clouds/csplus/abi_cell_pixels_cases.csv"))
     a = ap.parse_args()
+    if a.cases_csv:
+        c = pd.read_csv(a.cases_csv)
+        if a.cell:
+            la0, lo0 = map(float, a.cell.split(","))
+            c = c[(c.cell_lat == la0) & (c.cell_lon == lo0)]
+        a.cases += [f"{r.cell_lat},{r.cell_lon},{r.date}" + (f",{r.time_utc}" if "time_utc" in c else "")
+                    for r in c.itertuples()]
     models = {t: joblib.load(os.path.join(REPO, "results/clouds/models", f"window_inst_{t}.joblib"))
               for t in a.models.split(",")}
     feats = {f for d in models.values() for f in d["features"]}
@@ -52,11 +61,16 @@ def main():
     G = S2S.G
     crop = None
     rows = []
+    modis_cache = {}
     for ci, case in enumerate(a.cases):
-        la, lo, ds = case.split(",")
+        la, lo, ds, *hm = case.split(",")
         la, lo = float(la), float(lo)
         day = datetime.strptime(ds, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-        modis = Modis(datetime(2022, day.month, min(day.day, 28 if day.month == 2 else day.day)))
+        md = (day.month, min(day.day, 28 if day.month == 2 else day.day))
+        if md not in modis_cache:
+            modis_cache.clear()
+            modis_cache[md] = Modis(datetime(2022, *md))
+        modis = modis_cache[md]
         nla, nlo = modis.shape
         lat = modis.lat0 + 0.05 * np.arange(nla)
         lon = modis.lon0 + 0.05 * np.arange(nlo)
@@ -66,8 +80,15 @@ def main():
         j = np.flatnonzero((lon > lo) & (lon < lo + 1))
         idx = (i[:, None] * nlo + j[None, :]).ravel()
         pts = idx[land[idx]]
-        target = day + timedelta(hours=a.lst - (lo + 0.5) / 15.0)
+        if hm:
+            hh, mm = map(int, hm[0].split(":"))
+            target = day + timedelta(hours=hh, minutes=mm)
+        else:
+            target = day + timedelta(hours=a.lst - (lo + 0.5) / 15.0)
         keys = AF.list_hour(target) + AF.list_hour(target - timedelta(hours=1)) + AF.list_hour(target + timedelta(hours=1))
+        if not keys:
+            print(f"{case}: no ABI scans near {target:%Y-%m-%d %H:%M}", flush=True)
+            continue
         key = AF.nearest_scan(target, keys)
         if crop is None:
             p0 = AF.download(key, tmp)
@@ -80,12 +101,16 @@ def main():
         G.update(LA=LA, LO=LO, tmp=tmp, crop=crop, static=static, models=models,
                  need_c02=any(f.startswith("c02_") for f in feats))
         S2S._init()
-        _, o = S2S.scan_job((key, pts))
+        try:
+            _, o = S2S.scan_job((key, pts))
+        except Exception as e:  # noqa: BLE001
+            print(f"{case}: failed {e!r}", flush=True)
+            continue
         if o is None:
             print(f"{case}: no ABI data", flush=True)
             continue
         c = o["cells"]
-        df = pd.DataFrame(dict(case=ci, cell_lat=la, cell_lon=lo, date=ds,
+        df = pd.DataFrame(dict(case=ci, cell_lat=la, cell_lon=lo, date=ds, s2_time=hm[0] if hm else "",
                                scan_mid=AF.scan_mid(key).strftime("%Y-%m-%dT%H:%M"),
                                lat=LA.ravel()[c].round(3), lon=LO.ravel()[c].round(3)))
         for k in o:
