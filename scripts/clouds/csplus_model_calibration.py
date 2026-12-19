@@ -41,6 +41,8 @@ def main():
     ap.add_argument("--s2-thr", type=float, default=0.02)
     ap.add_argument("--min-valid", type=float, default=0.0, help="drop Sentinel-2 dates with mosaic coverage below this")
     ap.add_argument("--out", default="results/clouds/csplus_model_calibration_2022.csv")
+    ap.add_argument("--by-region", action="store_true",
+                    help="also calibrate south (cell lat < 0) and north (lat >= 0) cells separately")
     a = ap.parse_args()
 
     excl = {tuple(float(v) for v in c.split(",")) for c in a.exclude}
@@ -71,9 +73,20 @@ def main():
     df = pd.DataFrame(rows).dropna(subset=MODELS + ["cf_2000"])
     df.to_csv(a.out, index=False)
 
+    report(df, a.s2_thr, "all cells")
+    if a.by_region:
+        report(df[df.lat < 0], a.s2_thr, "south (lat < 0)")
+        report(df[df.lat >= 0], a.s2_thr, "north (lat >= 0)")
     o = df.cf_2000.values > a.s2_thr
-    print(f"{df[['lat', 'lon']].drop_duplicates().shape[0]} cells, {len(df)} same-day pairs; "
-          f"Sentinel-2 pass rate {o.mean():.3f} (cf_2000 > {a.s2_thr})")
+    per = df.assign(s2=o).groupby(["lat", "lon"]).agg(n=("s2", "size"), s2_pass=("s2", "mean"),
+                                                      **{f"{m}_mean": (m, "mean") for m in MODELS})
+    print(per.round(3).to_string())
+
+
+def report(df, s2_thr, label):
+    o = df.cf_2000.values > s2_thr
+    print(f"== {label}: {df[['lat', 'lon']].drop_duplicates().shape[0]} cells, {len(df)} same-day pairs; "
+          f"Sentinel-2 pass rate {o.mean():.3f} (cf_2000 > {s2_thr})")
     for m in MODELS:
         p = df[m].values
         rho = pd.Series(p).corr(pd.Series(df.cf_2000.values), method="spearman")
@@ -91,9 +104,6 @@ def main():
         for th0 in (0.02, 0.05, 0.007):
             mm = p > th0
             print(f"    thr {th0:.3f}: model pass {mm.mean():.3f}, Heidke {heidke(o, mm):.2f}")
-    per = df.assign(s2=o).groupby(["lat", "lon"]).agg(n=("s2", "size"), s2_pass=("s2", "mean"),
-                                                      **{f"{m}_mean": (m, "mean") for m in MODELS})
-    print(per.round(3).to_string())
 
 
 if __name__ == "__main__":

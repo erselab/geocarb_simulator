@@ -10,13 +10,15 @@ import pandas as pd
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument("--csv", default="results/clouds/abi_gap_stats.csv")
 ap.add_argument("--out", default="plots/clouds/abi_gap_sampling.png")
-ap.add_argument("--thr", nargs=2, default=["0.05", "0.007"], help="thresholds used (A-band clear, QF=0), for the labels")
+ap.add_argument("--thr", nargs="+", default=["0.05", "0.007"],
+                help="threshold labels, one per model present in --csv (A-band clear, QF=0 order)")
 ap.add_argument("--note", default="thresholds set so each model's 10:30 pass rate matches Sentinel-2's (0.39)")
 a = ap.parse_args()
 d = pd.read_csv(a.csv)
 INK, MUTED, BLUE, VERM, GREY = "#222222", "#666666", "#0072B2", "#D55E00", "#333333"
-M = [("clear_all_1x1_c02", "Model: A-band clear, ~2 km (threshold " + a.thr[0] + ")", BLUE),
-     ("qf0_all_1x1_c02", "Model: OCO-3 QF=0, ~2 km (threshold " + a.thr[1] + ")", VERM)]
+M = [(m, n, c) for m, n, c in (("clear_all_1x1_c02", "Model: A-band clear, ~2 km", BLUE),
+                                ("qf0_all_1x1_c02", "Model: OCO-3 QF=0, ~2 km", VERM)) if f"{m}:five_day" in d]
+M = [(m, f"{n} (threshold {t})", c) for (m, n, c), t in zip(M, a.thr)]
 S = [("five_day", "Every 5 days\nat 10:30"), ("daily", "Daily\nat 10:30"),
      ("three_daily", "3 a day\n9, 12, 15 h"), ("hourly", "Hourly\n8-16 h")]
 plt.rcParams.update({"font.size": 10, "axes.edgecolor": "#BBBBBB", "xtick.color": MUTED, "ytick.color": MUTED,

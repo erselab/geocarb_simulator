@@ -51,18 +51,24 @@ def main():
     ap.add_argument("--models", nargs="+", default=["clear_all_1x1_c02", "qf0_all_1x1_c02"])
     ap.add_argument("--thr", type=float, nargs="+", default=[0.02],
                     help="model pass threshold on the cell-mean clear probability; one value, or one per --models")
+    ap.add_argument("--thr-north", type=float, nargs="+",
+                    help="separate threshold(s) for cells with lat >= 0 (one value, or one per --models); "
+                         "--thr then applies to cells with lat < 0")
     ap.add_argument("--s2-thr", type=float, default=0.02, help="Sentinel-2 pass threshold on cf_2000 (paper: 0.02)")
     ap.add_argument("--out", default="results/clouds/abi_gap_stats.csv")
     a = ap.parse_args()
 
     thrs = dict(zip(a.models, a.thr * len(a.models) if len(a.thr) == 1 else a.thr))
+    thrs_n = (dict(zip(a.models, a.thr_north * len(a.models) if len(a.thr_north) == 1 else a.thr_north))
+              if a.thr_north else thrs)
     out = None
     for model in a.models:
         ds = load(a.years, model)
         p = ds[f"p_{model}"].values                   # (date, hour, cell)
         lst = ds["lst"].values
         dates = ds["date"].values
-        ok = np.isfinite(p) & (p > thrs[model])
+        th = np.where(ds.cell_lat.values >= 0, thrs_n[model], thrs[model])   # per cell
+        ok = np.isfinite(p) & (p > th[None, None, :])
         rec = {}
         # one look at 10:30 LST
         k, near = pick(lst, 10.5)
@@ -92,7 +98,7 @@ def main():
     out["s2_five_day"], out["s2_pass"] = zip(*s2)
     out.to_csv(a.out, index=False)
 
-    print(f"{len(out)} cells, {out.s2_five_day.notna().sum()} with Sentinel-2; years {a.years}; model thresholds {thrs}")
+    print(f"{len(out)} cells, {out.s2_five_day.notna().sum()} with Sentinel-2; years {a.years}; model thresholds {thrs}" + (f", north {thrs_n}" if a.thr_north else ""))
     q = lambda s: f"{s.median():5.0f} d ({s.quantile(.1):.0f}-{s.quantile(.9):.0f})"
     print(f"  Sentinel-2 (2018-21)                 5-day: {q(out.s2_five_day)}")
     for m in a.models:
