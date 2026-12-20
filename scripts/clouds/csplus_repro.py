@@ -26,6 +26,10 @@ Cloud project given by --project or $EE_PROJECT; fetch downloads the tables.
   submit   start one export per cell
   status   list this script's export tasks
   fetch    download finished tables to results/clouds/csplus/
+
+--land keeps only window centres on land (ESA WorldCover v200, permanent water and open sea
+excluded), to match the land-only ABI models in coastal cells, where a clear strip of sea can
+otherwise push cf_2000 past the 0.02 pass threshold while the land is cloudy.
 """
 import argparse, os, sys
 import ee
@@ -33,6 +37,7 @@ import ee
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "results", "clouds", "csplus")
 CS = "GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED"
+WORLDCOVER = "ESA/WorldCover/v200"   # 10 m land cover; class 80 = permanent water (sea and inland)
 THR, AREA = 0.65, 0.002
 FOOTPRINTS = (200, 2000)
 VARIANTS = ("nat", "geo", "cdf")
@@ -57,7 +62,12 @@ def cell_geom(lat, lon):
     return ee.Geometry.Rectangle([lon, lat, lon + 1, lat + 1], None, False)
 
 
-def day_feature(day, cell, variants, footprints=FOOTPRINTS):
+def land_mask():
+    """1 on land, 0 on WorldCover permanent water (80) or outside its tiles (open sea)."""
+    return ee.ImageCollection(WORLDCOVER).first().unmask(80).neq(80)
+
+
+def day_feature(day, cell, variants, footprints=FOOTPRINTS, land=False):
     d0 = ee.Date(day)
     col = ee.ImageCollection(CS).filterBounds(cell).filterDate(d0, d0.advance(1, "day"))
     nat = col.first().select("cs").projection()
@@ -71,11 +81,16 @@ def day_feature(day, cell, variants, footprints=FOOTPRINTS):
             k = ee.Kernel.square(r, "pixels", True)
             frac = cloudy.reduceNeighborhood(ee.Reducer.mean(), k, optimization="boxcar")
             clear = frac.lt(AREA)
+            if land:                                 # window centres on land only (the ABI models see land only)
+                clear = clear.updateMask(land_mask())
             val = clear.reduceRegion(ee.Reducer.mean(), cell, crs=proj, maxPixels=1e11, tileScale=16)
             props[f"cf_{fp}_{v}"] = val.values().get(0)
     valid = col.select("cs").mosaic().mask().setDefaultProjection(nat.atScale(10))
     props["valid_frac"] = valid.reduceRegion(ee.Reducer.mean(), cell, crs=nat.atScale(100),
                                              maxPixels=1e9).values().get(0)
+    if land:
+        props["land_frac"] = land_mask().reduceRegion(ee.Reducer.mean(), cell, crs=nat.atScale(100),
+                                                      maxPixels=1e9).values().get(0)
     return ee.Feature(None, props)
 
 
@@ -92,9 +107,9 @@ def submit(a):
         days = days_in(cell, a.start, a.end)
         if a.max_days:
             days = days.slice(0, a.max_days)
-        fc = ee.FeatureCollection(days.map(lambda d: day_feature(d, cell, a.variants, a.footprints)))
+        fc = ee.FeatureCollection(days.map(lambda d: day_feature(d, cell, a.variants, a.footprints, a.land)))
         name = f"{PREFIX}_{lat:.1f}_{lon:.1f}_{a.start[:4]}{a.tag}".replace(".", "p").replace("-", "m")
-        cols = ["date", "n_tiles", "valid_frac"] + [f"cf_{fp}_{v}" for v in a.variants for fp in a.footprints]
+        cols = ["date", "n_tiles", "valid_frac"] + (["land_frac"] if a.land else []) + [f"cf_{fp}_{v}" for v in a.variants for fp in a.footprints]
         t = ee.batch.Export.table.toDrive(collection=fc, description=name, folder=a.folder,
                                           fileNamePrefix=name, fileFormat="CSV", selectors=cols)
         t.start()
@@ -142,6 +157,9 @@ def main():
     p.add_argument("--end", default="2022-01-01")
     p.add_argument("--variants", nargs="+", default=["cdf"])
     p.add_argument("--footprints", nargs="+", type=int, default=list(FOOTPRINTS), help="window sizes (m)")
+    p.add_argument("--land", action="store_true",
+                   help="count only window centres on land (ESA WorldCover, water class 80 and open sea excluded); "
+                        "use a --tag such as _oco3land")
     p.add_argument("--max-days", type=int, default=0)
     p.add_argument("--tag", default="")
     p.add_argument("--folder", default="geocarb_csplus")

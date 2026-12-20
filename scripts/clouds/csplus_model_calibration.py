@@ -23,7 +23,7 @@ MODELS = ["clear_all_1x1_c02", "qf0_all_1x1_c02"]
 
 
 def cell_of(path):
-    m = re.search(r"csplus_repro_(m?\d+)p0_(m?\d+)p0_2022_oco3\.csv$", path)
+    m = re.search(r"csplus_repro_(m?\d+)p0_(m?\d+)p0_2022_oco3(?:land)?\.csv$", path)
     f = lambda s: -float(s[1:]) if s.startswith("m") else float(s)
     return f(m.group(1)), f(m.group(2))
 
@@ -41,6 +41,8 @@ def main():
     ap.add_argument("--s2-thr", type=float, default=0.02)
     ap.add_argument("--min-valid", type=float, default=0.0, help="drop Sentinel-2 dates with mosaic coverage below this")
     ap.add_argument("--out", default="results/clouds/csplus_model_calibration_2022.csv")
+    ap.add_argument("--land", action="store_true",
+                    help="use the land-only reproduction (csplus_repro.py --land, *_2022_oco3land.csv) for cells that have one")
     ap.add_argument("--by-region", action="store_true",
                     help="also calibrate south (cell lat < 0) and north (lat >= 0) cells separately")
     a = ap.parse_args()
@@ -48,6 +50,11 @@ def main():
     excl = {tuple(float(v) for v in c.split(",")) for c in a.exclude}
     files = sorted(glob.glob("results/clouds/csplus/csplus_repro_*_2022_oco3.csv"))
     cells = {cell_of(f): f for f in files if cell_of(f) not in excl}
+    if a.land:
+        for f in sorted(glob.glob("results/clouds/csplus/csplus_repro_*_2022_oco3land.csv")):
+            if cell_of(f) not in excl:
+                cells[cell_of(f)] = f
+                print("land-only:", os.path.basename(f))
     fs = sorted(glob.glob("results/clouds/cell_hours/abi_cell_hours_2022-??.nc"))
     ds = xr.concat([xr.open_dataset(f)[[f"p_{m}" for m in MODELS] + ["lst", "cell_lat", "cell_lon"]].load() for f in fs],
                    "date", data_vars="minimal", coords="minimal", compat="override")
