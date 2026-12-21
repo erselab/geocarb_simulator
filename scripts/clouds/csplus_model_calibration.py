@@ -5,10 +5,12 @@ Frankenberg et al. 2024 method, cf_2000 from cs_cdf < 0.65), pair every Sentinel
 clear probability at the hour nearest 10:30 LST (Sentinel-2's overpass; dropped when no hour is within 0.5 h).
 A Sentinel-2 date passes when cf_2000 > 0.02 (Frankenberg Fig. 4). For a grid of model thresholds we report the
 model pass rate, the same-day hit rate, false-alarm ratio and Heidke skill, and pick (a) the threshold that matches
-the Sentinel-2 pass rate and (b) the one with the highest Heidke skill. Coastal cells, where our reproduction differs
-from the paper's own values (5,-54 and 7,-62 by default), are left out.
+the Sentinel-2 pass rate and (b) the one with the highest Heidke skill. Cells with a land-only reproduction
+(csplus_repro.py --land, *_2022_oco3land.csv) use it by default: in coastal cells a clear strip of sea otherwise
+pushes cf_2000 past 0.02 while the land, which is all the ABI models see, is cloudy (pass rate 0.56 -> 0.19 at
+5,-54; 0.32 -> 0.03 at 4,-53). Use --no-land with --exclude 5,-54 3,-52 4,-53 to leave those cells out instead.
 
-  python scripts/clouds/csplus_model_calibration.py
+  python scripts/clouds/csplus_model_calibration.py --by-region
 """
 import argparse
 import glob
@@ -37,11 +39,11 @@ def heidke(o, m):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--exclude", nargs="*", default=["5,-54", "7,-62"], help="cells (lat,lon SW corner) to leave out")
+    ap.add_argument("--exclude", nargs="*", default=[], help="cells (lat,lon SW corner) to leave out")
     ap.add_argument("--s2-thr", type=float, default=0.02)
     ap.add_argument("--min-valid", type=float, default=0.0, help="drop Sentinel-2 dates with mosaic coverage below this")
     ap.add_argument("--out", default="results/clouds/csplus_model_calibration_2022.csv")
-    ap.add_argument("--land", action="store_true",
+    ap.add_argument("--land", action=argparse.BooleanOptionalAction, default=True,
                     help="use the land-only reproduction (csplus_repro.py --land, *_2022_oco3land.csv) for cells that have one")
     ap.add_argument("--by-region", action="store_true",
                     help="also calibrate south (cell lat < 0) and north (lat >= 0) cells separately")
