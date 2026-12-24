@@ -10,7 +10,8 @@ hour the mean over its grid cells is stored.
 
 Cells follow the Frankenberg naming: S2_<lat>_<lon> is the 1 deg cell [lon, lon+1] x [lat, lat+1] (south-west
 corner). Default set: their sites inside --region (lat0,lat1,lon0,lon1 of the corners), plus the OCO-3 cells of
-results/clouds/csplus/oco3_cells_2022_sw.csv and the Cloud Score+ validation cells.
+results/clouds/csplus/oco3_cells_2022_sw.csv and the Cloud Score+ validation cells. --cells-csv replaces that set
+(use a separate --out-dir so the default files are not overwritten).
 
 Albedo: MODIS MCD43C3 of the same month and day in 2022 (as abi_s2_sites.py).
 
@@ -56,7 +57,10 @@ VAL_CELLS = [(-12, -54), (-6, -53), (-2, -60), (1, -62), (2, -54), (3, -57), (5,
              (-7, -65), (-3, -63), (2, -67), (-3, -62), (-8, -72), (2, -59)]
 
 
-def load_cells(region):
+def load_cells(region, cells_csv=None):
+    if cells_csv:  # only these cells (lat, lon south-west corners), e.g. results/clouds/csplus/atlantic_forest_cells.csv
+        cells = {(float(r.lat), float(r.lon)) for r in pd.read_csv(cells_csv).itertuples()}
+        return np.array(sorted(c for c in cells if BOX[0] <= c[0] and c[0] + 1 <= BOX[1] and BOX[2] <= c[1] and c[1] + 1 <= BOX[3]))
     la0, la1, lo0, lo1 = region
     cells = set()
     for f in glob.glob(os.path.join(REPO, "results/clouds/frankenberg_s2/S2_*_*.csv")):
@@ -78,6 +82,7 @@ def main():
     ap.add_argument("--days", default="", help="testing: first,last day of month")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS))
     ap.add_argument("--region", default="-15,5,-75,-50", help="Frankenberg cell corners lat0,lat1,lon0,lon1")
+    ap.add_argument("--cells-csv", help="use only the cells in this CSV (lat, lon) instead of the default set")
     ap.add_argument("--stride", type=int, default=2, help="use every n-th 0.05 deg grid point in lat and lon")
     ap.add_argument("--utc", default="10,23", help="UTC hours first,last+1")
     ap.add_argument("--scan-minute", type=int, default=0, help="scan per hour starts nearest hh:MM")
@@ -95,7 +100,7 @@ def main():
     hours = list(range(h0, h1))
     os.makedirs(a.out_dir, exist_ok=True)
 
-    cells = load_cells(tuple(map(float, a.region.split(","))))
+    cells = load_cells(tuple(map(float, a.region.split(","))), a.cells_csv)
     nc = len(cells)
     models = {}
     for t in a.models.split(","):

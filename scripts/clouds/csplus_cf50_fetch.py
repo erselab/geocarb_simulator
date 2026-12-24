@@ -13,8 +13,15 @@ Output: results/clouds/csplus/cf50/<lat>_<lon>/<date>.npz with
   lat0, lon0, dlat, dlon   north-west corner and pixel size of the grid (row 0 is the northern edge; the cell
                            itself starts MARGIN / RES pixels in from each side)
 
+With --land, also saves <lat>_<lon>/land.npz once per cell: the land share (ESA WorldCover v200, everything but
+class 80 permanent water and the unmapped sea; the csplus_repro.py --land mask) of each ~50 m pixel, x 200.
+
   python scripts/clouds/csplus_cf50_fetch.py --project <ee-project> \
-      --dates-csv results/clouds/csplus/s2_times_2022_cells10.csv [--cell -12,-54]
+      --dates-csv results/clouds/csplus/s2_times_2022_cells10.csv [--cell -12,-54] [--land]
+
+  # list the Sentinel-2 dates (and mean sensing time, UTC) of a set of cells first:
+  python scripts/clouds/csplus_cf50_fetch.py --project <ee-project> --list-dates 2023-01-01 2024-01-01 \
+      --cells-csv results/clouds/csplus/oco3_cells_2022_sw.csv --dates-csv results/clouds/csplus/s2_times_2023_oco3.csv
 """
 import argparse
 import os
@@ -34,6 +41,7 @@ MARGIN = 0.05       # deg of border around the cell, so windows up to ~7 km cent
 NPX = 2420          # pixels per side: (1 + 2 * MARGIN) / RES
 TPX = 605           # tile side for computePixels
 NODATA = 255
+WORLDCOVER = "ESA/WorldCover/v200"
 
 
 def cloudy_frac(lat, lon, day):
@@ -46,8 +54,26 @@ def cloudy_frac(lat, lon, day):
     return frac.multiply(200).round().unmask(NODATA).toUint8()
 
 
-def fetch(lat, lon, day, threads=8):
-    img = cloudy_frac(lat, lon, day)
+def land_frac():
+    wc = ee.ImageCollection(WORLDCOVER).first()
+    land = wc.unmask(80).neq(80).setDefaultProjection(wc.projection())
+    return land.reduceResolution(ee.Reducer.mean(), maxPixels=1024).multiply(200).round().toUint8()
+
+
+def list_dates(cells, start, end):
+    rows = []
+    for la, lo in cells:
+        cell = ee.Geometry.Rectangle([lo, la, lo + 1, la + 1], None, False)
+        t = ee.ImageCollection(CS).filterBounds(cell).filterDate(start, end).aggregate_array("system:time_start").getInfo()
+        d = pd.to_datetime(pd.Series(t), unit="ms")
+        for day, g in d.groupby(d.dt.strftime("%Y-%m-%d")):
+            rows.append(dict(cell_lat=la, cell_lon=lo, date=day, time_utc=g.mean().strftime("%H:%M")))
+        print(f"{la},{lo}: {d.dt.date.nunique()} dates", flush=True)
+    return pd.DataFrame(rows)
+
+
+def fetch(lat, lon, day, threads=8, img=None):
+    img = cloudy_frac(lat, lon, day) if img is None else img
     d = RES
     n = NPX // TPX
     x0, y0 = lon - MARGIN, lat + 1 + MARGIN
@@ -79,12 +105,29 @@ def main():
     ap.add_argument("--dates-csv", required=True, help="CSV with cell_lat, cell_lon, date")
     ap.add_argument("--cell", help="lat,lon: only this cell")
     ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--land", action="store_true", help="also save the cell's ~50 m land share (land.npz)")
+    ap.add_argument("--list-dates", nargs=2, metavar=("START", "END"), help="write --dates-csv for the cells in --cells-csv")
+    ap.add_argument("--cells-csv", help="CSV with lat, lon (south-west corners), for --list-dates")
     a = ap.parse_args()
     ee.Initialize(project=a.project)
+    if a.list_dates:
+        cl = pd.read_csv(a.cells_csv)[["lat", "lon"]].astype(int).drop_duplicates().values.tolist()
+        df = list_dates(cl, *a.list_dates)
+        df.to_csv(a.dates_csv, index=False)
+        print(f"wrote {a.dates_csv}: {len(df)} cell-dates")
+        return
     c = pd.read_csv(a.dates_csv)
     if a.cell:
         la0, lo0 = map(float, a.cell.split(","))
         c = c[(c.cell_lat == la0) & (c.cell_lon == lo0)]
+    if a.land:
+        for la, lo in c[["cell_lat", "cell_lon"]].astype(int).drop_duplicates().values.tolist():
+            f = os.path.join(OUT, f"{la}_{lo}", "land.npz")
+            if not os.path.exists(f):
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                arr = fetch(la, lo, None, a.threads, img=land_frac())
+                np.savez_compressed(f, land=arr, lat0=la + 1 + MARGIN, lon0=lo - MARGIN, dlat=-RES, dlon=RES)
+                print(f"{la},{lo}: land share {arr.mean() / 200:.3f}", flush=True)
     for r in c.itertuples():
         la, lo = int(r.cell_lat), int(r.cell_lon)
         d = os.path.join(OUT, f"{la}_{lo}")

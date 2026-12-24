@@ -15,7 +15,11 @@ A window position counts only if its centre pixel has data; its cloudy share is 
 as in Earth Engine's reduceNeighborhood. Also writes the whole-cell cf_2000 per date (the csplus_repro.py statistic),
 to check the 50 m approximation against the 10 m batch values.
 
+--land counts only window centres on land (land.npz from csplus_cf50_fetch.py --land, land share >= 0.5), as
+csplus_repro.py --land does; --cells-only skips the box statistics and writes just the per-date cell values.
+
   python scripts/clouds/csplus_scale_boxes_local.py [--cells -12,-54 ...]
+  python scripts/clouds/csplus_scale_boxes_local.py --year 2023 --cells-only --land   # -> scale_boxes_2023_cells.csv
 """
 import argparse
 import glob
@@ -26,7 +30,7 @@ import pandas as pd
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SRC = os.path.join(REPO, "results", "clouds", "csplus", "cf50")
-OUT = os.path.join(REPO, "results", "clouds", "csplus", "scale_boxes_2022.csv")
+OUT = os.path.join(REPO, "results", "clouds", "csplus", "scale_boxes_{year}.csv")
 AREA = 0.002
 SIZES = {"1x1": 1980, "1x2": 2790, "2x2": 3950, "3x4": 6850}   # m, equal-area squares of the OCO-3 windows
 TILES = {"1x2": (1, 2), "2x2": (2, 2), "3x4": (3, 4)}           # (east-west, north-south) ~2 km tiles
@@ -66,7 +70,7 @@ def shift(a, di, dj, fill=False):
     return b
 
 
-def one_date(f, la, lo):
+def one_date(f, la, lo, land=None, cells_only=False):
     z = np.load(f)
     a = z["cloudy"]
     res = float(z["dlon"])
@@ -75,6 +79,17 @@ def one_date(f, la, lo):
     cl = np.where(a != 255, a / 200.0, 0.0)
     dy = M_PER_DEG * res
     dx = M_PER_DEG * res * np.cos(np.radians(la + 0.5))
+    fr, _ = clear_flag(cl, ok, FRANK, dy, dx)
+    nb = int(round(BOX / res))
+    c = slice(m, m + 20 * nb)
+    okc = ok[c, c]
+    cen = okc > 0
+    if land is not None:
+        cen &= land[c, c]
+    frc = fr[c, c]
+    cell_cf = frc[cen].mean() if cen.any() else np.nan
+    if cells_only:
+        return [], cell_cf, okc.mean(), cen.mean()
     flags = {}
     for name, s in SIZES.items():
         flags[f"cf_{name}"], _ = clear_flag(cl, ok, s, dy, dx)
@@ -85,11 +100,7 @@ def one_date(f, la, lo):
             for ky in range(ny):
                 g &= shift(f1, ky * ty - ((ny - 1) * ty) // 2, kx * tx - ((nx - 1) * tx) // 2)
         flags[f"cfall_{name}"] = g
-    fr, _ = clear_flag(cl, ok, FRANK, dy, dx)
     # the cell, boxes of 0.05 deg (row 0 is the northern edge)
-    nb = int(round(BOX / res))
-    c = slice(m, m + 20 * nb)
-    okc = ok[c, c]
     rows = []
     for name in flags:
         flags[name] = flags[name][c, c].astype(float)
@@ -101,28 +112,38 @@ def one_date(f, la, lo):
             for name, g in flags.items():
                 r[name] = g[sl][v > 0].mean() if v.any() else np.nan
             rows.append(r)
-    frc = fr[c, c]
-    cell_cf = frc[okc > 0].mean() if okc.any() else np.nan
-    return rows, cell_cf, okc.mean()
+    return rows, cell_cf, okc.mean(), cen.mean()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cells", nargs="*", help="lat,lon (south-west corners); default all in cf50/")
-    ap.add_argument("--out", default=OUT)
+    ap.add_argument("--year", type=int, default=2022)
+    ap.add_argument("--land", action="store_true", help="only window centres on land (needs land.npz)")
+    ap.add_argument("--cells-only", action="store_true", help="per-date cell cf_2000 only, no box statistics")
+    ap.add_argument("--out")
     a = ap.parse_args()
+    a.out = a.out or OUT.format(year=a.year)
     cells = a.cells or sorted(os.path.basename(d).replace("_", ",") for d in glob.glob(os.path.join(SRC, "*_*")))
     boxes, cellv = [], []
     for cs in cells:
         la, lo = map(int, cs.split(","))
-        for f in sorted(glob.glob(os.path.join(SRC, f"{la}_{lo}", "*.npz"))):
+        land = None
+        if a.land:
+            z = np.load(os.path.join(SRC, f"{la}_{lo}", "land.npz"))
+            land = z["land"] >= 100
+        for f in sorted(glob.glob(os.path.join(SRC, f"{la}_{lo}", f"{a.year}-*.npz"))):
             day = os.path.basename(f)[:-4]
-            rows, cf, valid = one_date(f, la, lo)
+            rows, cf, valid, used = one_date(f, la, lo, land, a.cells_only)
             for r in rows:
                 r.update(cell_lat=la, cell_lon=lo, date=day)
             boxes += rows
-            cellv.append(dict(cell_lat=la, cell_lon=lo, date=day, cf_2000_50m=cf, valid=valid))
+            cellv.append(dict(cell_lat=la, cell_lon=lo, date=day, cf_2000_50m=cf, valid=valid, centres=used))
         print(f"{la},{lo}: {sum(1 for c in cellv if (c['cell_lat'], c['cell_lon']) == (la, lo))} dates", flush=True)
+    if a.cells_only:
+        pd.DataFrame(cellv).round(4).to_csv(a.out.replace(".csv", "_cells.csv"), index=False)
+        print(f"wrote {a.out.replace('.csv', '_cells.csv')} ({len(cellv)} cell-dates)")
+        return
     df = pd.DataFrame(boxes)
     lead = ["cell_lat", "cell_lon", "date", "lat", "lon", "valid"]
     df = df[lead + [c for c in df if c not in lead]].round(4)
