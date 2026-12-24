@@ -2,7 +2,8 @@
 
 For each 1 deg cell with a results/clouds/csplus/csplus_repro_<lat>_<lon>_2022_oco3.csv (our reproduction of the
 Frankenberg et al. 2024 method, cf_2000 from cs_cdf < 0.65), pair every Sentinel-2 date with the model's cell-mean
-clear probability at the hour nearest 10:30 LST (Sentinel-2's overpass; dropped when no hour is within 0.5 h).
+clear probability at the hour nearest 10:30 LST (Sentinel-2's overpass; dropped when no hour is within 0.5 h;
+--hour-pick before/after takes the bracketing hour instead, to test the timing mismatch).
 A Sentinel-2 date passes when cf_2000 > 0.02 (Frankenberg Fig. 4). For a grid of model thresholds we report the
 model pass rate, the same-day hit rate, false-alarm ratio and Heidke skill, and pick (a) the threshold that matches
 the Sentinel-2 pass rate and (b) the one with the highest Heidke skill. Cells with a land-only reproduction
@@ -58,6 +59,9 @@ def main():
     ap.add_argument("--fixed-model", default="qf0_all_1x1_c02")
     ap.add_argument("--land", action=argparse.BooleanOptionalAction, default=True,
                     help="use the land-only reproduction (csplus_repro.py --land, *_2022_oco3land.csv) for cells that have one")
+    ap.add_argument("--hour-pick", choices=["nearest", "before", "after"], default="nearest",
+                    help="ABI hour paired with the Sentinel-2 date: nearest 10:30 LST (within 0.5 h), or the last hour "
+                         "at/before or first hour after 10:30 (within 1 h) - brackets the timing mismatch")
     ap.add_argument("--by-region", action="store_true",
                     help="also calibrate south (cell lat < 0) and north (lat >= 0) cells separately")
     a = ap.parse_args()
@@ -93,9 +97,15 @@ def main():
                 continue
             t = dates.get_loc(r.date)
             lst = ds.lst.values[t, :, c]
-            dl = np.abs(np.nan_to_num(lst, nan=99.0) - 10.5)
+            off = np.nan_to_num(lst, nan=99.0) - 10.5
+            if a.hour_pick == "nearest":
+                dl = np.abs(off)
+                lim = 0.5
+            else:                                   # one-sided: hours on the wrong side never win
+                dl = np.where(off <= 0, -off, np.inf) if a.hour_pick == "before" else np.where(off > 0, off, np.inf)
+                lim = 1.0
             k = dl.argmin()
-            if dl[k] > 0.5:
+            if dl[k] > lim:
                 continue
             rows.append(dict(lat=la, lon=lo, date=r.date, valid_frac=r.valid_frac, cf_2000=r.cf_2000_cdf,
                              lst=lst[k], **{m: ds[f"p_{m}"].values[t, k, c] for m in MODELS}))
