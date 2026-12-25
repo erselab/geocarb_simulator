@@ -51,7 +51,8 @@ areas under the ROC curve of 0.95--0.97 and Brier skill scores of 0.38--0.70, an
 0.2--0.4 percentage points. Adding 0.5~km ABI band-2 texture improves QF\,=\,0 skill most over forest, where sub-pixel
 cumulus limits the 2~km cloud mask. We reproduced the Sentinel-2 Cloud Score+ analysis exactly (per-scene $r=0.997$)
 and extended it to 50 OCO-3 cells in 2022 and 20 cells in 2023. Thresholds set on 2022 transfer to 2023 without
-change: the model's same-day pass rate is 0.334 against 0.343 for Sentinel-2 (Heidke skill 0.72). Sampled at the
+change: the model's same-day pass rate is 0.334 against 0.343 for Sentinel-2 (Heidke skill 0.72). In four Atlantic Forest cells the ranking holds (Spearman 0.72--0.75) but the threshold
+must be refitted. Sampled at the
 Sentinel-2 cadence, the model's longest data-free periods are slightly longer than Sentinel-2's (median 88 against 78
 days, so the model is conservative). Daily, three-per-day and hourly sampling shorten them to 35, 15 and 11 days. The
 same revisit effect appears in the Sentinel-2 record itself: where two orbit tracks overlap, the longest gaps shrink by
@@ -401,6 +402,16 @@ Table~\ref{tab:oos}). Skill is unchanged. The pass rate matches in both regions,
 passed far more often in 2023 than in 2022 (0.26 against 0.16) and the model followed. Thresholds fitted to 2023 alone
 would be 0.006 south (identical) and 0.011 north.
 
+Outside the Amazon we repeated the test on four Atlantic Forest cells (southern Bahia, 16 and 15$^\circ$\,S, 40$^\circ$\,W;
+Ubatuba, 23$^\circ$\,S, 45$^\circ$\,W; Serra do Mar, 25$^\circ$\,S, 48$^\circ$\,W), chosen as the cells with the most forest OCO-3
+windows in that region. The ranking transfers: Spearman correlations are 0.75 (2022, 581 pairs) and 0.72 (2023, 578
+pairs). The Amazon threshold does not. At 0.006 the model passes 0.43 and 0.47 of dates against 0.36 and 0.38 for
+Sentinel-2 (Heidke 0.57 and 0.63). Matching pass rates in the Atlantic Forest needs about twice the Amazon threshold:
+0.012 in 2022 and 0.013 in 2023. Held fixed from 2022, 0.012 gives 2023 pass rates of 0.38 for both and a Heidke score of
+0.70. A plausible cause is the fragmented landscape: the cells mix forest with pasture, towns and water (28\,\% at
+Serra do Mar), so the cell-mean model and the cell-level Sentinel-2 test weigh the cell's surfaces differently. A
+calibration set for one forest region therefore carries over between years but needs checking before use in another region.
+
 \begin{table}[t]
 \caption{Same-day agreement between the QF\,=\,0 ($\sim$2~km) model and Sentinel-2 at 10:30 LST on the same 20 cells,
 with thresholds set on 2022 (0.006 south, 0.014 north).}
@@ -533,8 +544,8 @@ shorten gaps, which we do not see.
 \paragraph{Limitations.}
 (1) The Sentinel-2 test is confined to 10:30~LST; the diurnal cycle at other hours rests on OCO-3 cross-validation,
 which covers all daylight hours but with fewer overpass days per region and hour (2--26).
-(2) The 2023 test covers 20 of the 50 cells; the Atlantic Forest test (four cells, 2022--2023) is in progress
-\tbd{add Atlantic Forest results when the fetch completes}.
+(2) The 2023 test covers 20 of the 50 cells. Outside the Amazon only four Atlantic Forest cells were tested, and there
+the pass-rate threshold was about twice the Amazon value, so probabilities need regional calibration.
 (3) The ABI mask changed between GOES-16 and GOES-19; the satellite indicator removes the mean offset, but other
 geostationary imagers would need their own matchups.
 (4) Random error only: we did not treat correlated or systematic errors, and we did not apply a scan schedule. The
@@ -555,8 +566,8 @@ We built a time-dependent model that converts an instantaneous GOES ABI scene in
 2--7~km passes OCO-3-style screening, trained on more than 1000 days of OCO-3 matchups covering all daylight hours. The
 models discriminate well (AUC 0.95--0.97) and are calibrated to a few tenths of a percentage point. Sub-pixel texture
 from ABI band 2 is the most valuable addition over forest. In an independent test against an exact reproduction of the
-Sentinel-2 Cloud Score+ analysis, thresholds set on 2022 hold in 2023 (pass rate 0.334 against 0.343, Heidke 0.72), and
-the model is conservative at Sentinel-2 sampling. Both the model and the Sentinel-2 record show that more frequent
+Sentinel-2 Cloud Score+ analysis, thresholds set on 2022 hold in 2023 (pass rate 0.334 against 0.343, Heidke 0.72). In the Atlantic Forest the
+threshold has to be refitted but then also holds from one year to the next. The model is conservative at Sentinel-2 sampling. Both the model and the Sentinel-2 record show that more frequent
 observation shortens the longest data-free periods over the Amazon: from 78--88 days at a 5-day cadence to about two
 weeks with three or more looks per day. For a geostationary imaging spectrometer the most productive design combines
 small (2--3~km) footprints with frequent, mid-morning-weighted revisits.
