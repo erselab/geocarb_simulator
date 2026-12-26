@@ -49,7 +49,7 @@ turn an instantaneous GOES Advanced Baseline Imager (ABI) scene into the probabi
 6~min on more than 1000 overpass days (December 2021--September 2026), covering all daylight hours. Day-grouped cross-validation gives
 areas under the ROC curve of 0.95--0.97 and Brier skill scores of 0.38--0.70, and the models are calibrated to within
 0.2--0.4 percentage points. Adding 0.5~km ABI band-2 texture improves QF\,=\,0 skill most over forest, where sub-pixel
-cumulus limits the 2~km cloud mask. We reproduced the Sentinel-2 Cloud Score+ analysis exactly (per-scene $r=0.997$)
+cumulus limits the 2~km cloud mask. We reproduced the Sentinel-2 Cloud Score+ analysis closely (per-scene $r=0.996$)
 and extended it to 50 OCO-3 cells in 2022 and 20 cells in 2023. Thresholds set on 2022 transfer to 2023 without
 change: the model's same-day pass rate is 0.334 against 0.343 for Sentinel-2 (Heidke skill 0.72). In four Atlantic Forest cells the ranking holds (Spearman 0.72--0.75) but the threshold
 must be refitted. Sampled at the
@@ -96,7 +96,7 @@ This paper builds and tests a time-dependent model of usable-sounding probabilit
 (i) train models that convert an instantaneous ABI scene into the probability that a footprint of a given size passes
 each OCO-3 screening stage (Sects.~\ref{sec:data}--\ref{sec:skill});
 (ii) characterise the diurnal and seasonal cycle of clear scenes and the reasons soundings fail (Sect.~\ref{sec:diurnal});
-(iii) reproduce the Sentinel-2 analysis of \citet{Frankenberg2024} exactly and use it as an independent, out-of-sample
+(iii) reproduce the Sentinel-2 analysis of \citet{Frankenberg2024} and use it as an independent, out-of-sample
 test of the model in 2022 and 2023 (Sect.~\ref{sec:s2});
 (iv) revisit the revisit question with the model and with the Sentinel-2 data themselves (Sect.~\ref{sec:gaps}); and
 (v) translate usable-sounding counts into random \xco\ and \xch\ errors as a function of footprint size and integration
@@ -385,11 +385,14 @@ coincident ABI 2~km, and the 2022 ABI 2 and 6~km strict climatology.}
 
 \subsection{Reproducing the Sentinel-2 analysis}
 
-Our Earth Engine implementation reproduces the published per-cell values. On nine validation cells in 2021,
-per-scene correlation is 0.990--0.999 ($r=0.997$ pooled over the inland cells), cell means agree within 0.003, pass
-rates within 0.014, and pass/fail agreement is 97--100\,\%. Two coastal French Guiana cells disagreed. One case was
-explained by sea in the cell; the other is concentrated on dates with low mosaic coverage. \tbd{three remaining 2021
-validation cells (2,$-$67; $-$3,$-$63; $-$7,$-$65) are on disk but not yet compared.} Reproducing the analysis required
+Our Earth Engine implementation reproduces the published per-cell values. On the ten inland validation cells in 2021
+(1084 dates), per-scene correlation is 0.989--0.999 ($r=0.996$ pooled), and pass/fail agreement (cf$_{2000}>0.02$) is
+97--100\,\%. Eight of the ten match closely: cell means agree within 0.003 and pass rates within 0.014. The other two
+differ by a few percent on the clearer dates (published cf$_{2000}>0.05$), in opposite directions. At $-$3,$-$63, where every Sentinel-2 date covers
+only part of the cell (valid share 0.55--0.65), our values are 11\,\% lower on those dates (cell mean 0.073 against
+0.082; pass rate 0.26 against 0.28). At $-$7,$-$65, with full coverage, they are 4\,\% higher (0.174 against 0.167;
+pass rates identical). Two coastal Guiana Shield cells disagreed more. One case was explained by sea in the cell; the
+other is concentrated on dates with low mosaic coverage. Reproducing the analysis required
 using \texttt{cs\_cdf} rather than \texttt{cs}, and naming cells by their south-west corner. An earlier attempt with
 the Sentinel-2 scene classification layer was not accurate enough at these single-digit cloud-free fractions.
 
@@ -565,7 +568,7 @@ and multiply regional coverage. Because clear scenes concentrate between 08 and 
 We built a time-dependent model that converts an instantaneous GOES ABI scene into the probability that a footprint of
 2--7~km passes OCO-3-style screening, trained on more than 1000 days of OCO-3 matchups covering all daylight hours. The
 models discriminate well (AUC 0.95--0.97) and are calibrated to a few tenths of a percentage point. Sub-pixel texture
-from ABI band 2 is the most valuable addition over forest. In an independent test against an exact reproduction of the
+from ABI band 2 is the most valuable addition over forest. In an independent test against a close reproduction of the
 Sentinel-2 Cloud Score+ analysis, thresholds set on 2022 hold in 2023 (pass rate 0.334 against 0.343, Heidke 0.72). In the Atlantic Forest the
 threshold has to be refitted but then also holds from one year to the next. The model is conservative at Sentinel-2 sampling. Both the model and the Sentinel-2 record show that more frequent
 observation shortens the longest data-free periods over the Amazon: from 78--88 days at a 5-day cadence to about two
