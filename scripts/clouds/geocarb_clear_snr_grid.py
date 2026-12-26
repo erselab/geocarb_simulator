@@ -112,7 +112,8 @@ class Modis:
         samples.sort(key=lambda s: s[0])
         vars_ = ("bsa_b2", "bsa_b6", "bsa_b7", "wsa_b7", "quality", "snow_pct")
         # training-consistent values: the single nearest sample, quality > 3 -> NaN
-        _, ds, k = samples[0]
+        self.albedo_dt, ds, k = samples[0]
+        self.albedo_date = str(pd.Timestamp(ds.time.values[k]).date())  # MCD43C3 sample used for the model inputs
         self.raw = {v: ds[v].isel(time=k).values.astype(np.float32) for v in vars_}
         for v in ("quality", "snow_pct"):
             self.raw[v][self.raw[v] == 255] = np.nan

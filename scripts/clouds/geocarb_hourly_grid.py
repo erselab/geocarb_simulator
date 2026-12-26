@@ -18,6 +18,14 @@ Output: results/clouds/geocarb_hourly/hourly_<YYYY-MM-DD>.nc with dims (time, la
   abi6_clear  ABI 6 km strict clear (3x3 pixels all good and clear), uint8 0/1, 255 missing
   sza         solar zenith angle at the scan midpoint (deg, uint8; 255 where not computed)
   scan_time   midpoint of each scan; land: the land mask; ebf_pct: MODIS evergreen broadleaf %
+
+--save-features (for the multi-year record and later simulated trace-gas observations) also stores, per scan,
+every time-varying model input as f_<name> (ABI clear-sky-mask features inst_*, band-2 texture c02_*, abi6 and lst;
+float16 precision, stored as float32), sza and the solar azimuth saa at the same precision instead of uint8 degrees,
+and per day the MODIS albedo inputs (alb_*, the MCD43C3 sample named in the albedo_date attribute). Land cover and the
+view zenith and azimuth from GOES-East (75.2 W, the ABI view) and from the GeoCarb slot (85 W) are written once to
+static_grid.nc in the parent of --out-dir. Where no MCD43C3 sample lies within --albedo-max-days of the date, the
+same month and day of 2022 is used (as abi_cell_hours.py) and albedo_date says so.
 """
 from __future__ import annotations
 
@@ -53,6 +61,34 @@ BASE = ([f"abp12", "clear12", "qf0_all"]
 DEFAULT_MODELS = BASE + [f"{m}_c02" for m in BASE] + [f"{m}_m2_c02" for m in BASE]
 TEX_BLOCK = 60000  # cells per texture call (memory)
 G = {}
+DYN_PREFIX = ("inst_", "c02_")  # time-varying model inputs saved by --save-features
+
+
+def solar_azimuth(t, lat, lon):
+    """Solar azimuth (deg clockwise from north) at UTC time t."""
+    from abi_clear_footprints import solar_terms
+    decl, eot = solar_terms(t)
+    utc_h = t.hour + t.minute / 60 + t.second / 3600
+    ha = np.radians(15.0 * (np.mod(utc_h + lon / 15.0 + eot / 60.0, 24.0) - 12.0))
+    la = np.radians(lat)
+    az = np.degrees(np.arctan2(np.sin(ha), np.cos(ha) * np.sin(la) - np.tan(decl) * np.cos(la))) + 180.0
+    return np.mod(az, 360.0)
+
+
+def view_angles(lat, lon, sat_lon):
+    """View zenith and azimuth (deg, azimuth clockwise from north, ground -> satellite) for a GEO satellite."""
+    from geosat_geometry import SAT_ALT_KM, geodetic_to_ecef
+    g = geodetic_to_ecef(lat, lon, 0.0)
+    sat = geodetic_to_ecef(np.zeros(1), np.array([sat_lon]), SAT_ALT_KM).reshape(-1)
+    la, lo = np.radians(lat), np.radians(lon)
+    up = np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1)
+    east = np.stack([-np.sin(lo), np.cos(lo), np.zeros_like(lo)], -1)
+    north = np.stack([-np.sin(la) * np.cos(lo), -np.sin(la) * np.sin(lo), np.cos(la)], -1)
+    v = sat - g
+    v /= np.linalg.norm(v, axis=-1, keepdims=True)
+    vza = np.degrees(np.arccos(np.clip((v * up).sum(-1), -1, 1)))
+    vaa = np.mod(np.degrees(np.arctan2((v * east).sum(-1), (v * north).sum(-1))), 360.0)
+    return vza.astype(np.float32), vaa.astype(np.float32)
 
 
 def _init():
@@ -135,8 +171,16 @@ def scan_job(item):
             out[f"p_{name}"] = np.where(np.isfinite(p), np.rint(p * 250), 255).astype(np.uint8)
         a6 = F["abi6_clear"]
         out["abi6_clear"] = np.where(np.isfinite(a6), a6, 255).astype(np.uint8)
-        out["sza"] = np.rint(sza[m]).astype(np.uint8)
-        print(f"  {tn:%H:%M} {n:,} cells, {len(out) - 2} models, texture "
+        if G["save_features"]:
+            out["sza"] = sza[m].astype(np.float16)
+            out["saa"] = solar_azimuth(tn, lat_m, lon_m).astype(np.float16)
+            X["abi6_clear"] = a6
+            for k, v in X.items():
+                if k.startswith(DYN_PREFIX) or k in ("lst", "abi6_clear"):
+                    out[f"f_{k}"] = np.asarray(v, np.float16)
+        else:
+            out["sza"] = np.rint(sza[m]).astype(np.uint8)
+        print(f"  {tn:%H:%M} {n:,} cells, {sum(k.startswith('p_') for k in out)} models, texture "
               f"{'yes' if G['need_c02'] and 'c02_mean_b15' in X else 'no'} ({time.time() - t0:.0f} s)", flush=True)
         return hi, dict(idx=np.flatnonzero(m.ravel()), time=np.datetime64(tn, "s"), **out)
     except Exception as e:  # noqa: BLE001
@@ -157,11 +201,17 @@ def main():
     ap.add_argument("--out-dir", default=os.path.join(REPO, "results/clouds/geocarb_hourly"))
     ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"))
     ap.add_argument("--max-hours", type=int, default=0, help="testing: only the first N hours")
+    ap.add_argument("--save-features", action="store_true", help="also store all model inputs and full geometry")
+    ap.add_argument("--albedo-max-days", type=int, default=16,
+                    help="with no MCD43C3 sample this close, use the same month/day of 2022")
     a = ap.parse_args()
     T0 = time.time()
     day = datetime.fromisoformat(a.date)
     os.makedirs(a.out_dir, exist_ok=True)
     modis = Modis(day)
+    if modis.albedo_dt > a.albedo_max_days:
+        modis = Modis(day.replace(year=2022, day=min(day.day, 28 if day.month == 2 else day.day)))
+        modis.albedo_date += f" (same day of 2022; no sample within {a.albedo_max_days} d of {a.date})"
     nla, nlo = modis.shape
     lat = modis.lat0 + 0.05 * np.arange(nla)
     lon = modis.lon0 + 0.05 * np.arange(nlo)
@@ -195,13 +245,18 @@ def main():
     feats = {f for d in models.values() for f in d["features"]}
     G.update(LA=LA, LO=LO, land=land, tmp=tmp, crop=crop, rc=[x.reshape(LA.shape) for x in crop.locate(LA, LO)],
              static=static, models=models, need_c02=any(f.startswith("c02_") for f in feats),
-             need_m2=any(f.startswith("m2_") for f in feats))
+             need_m2=any(f.startswith("m2_") for f in feats), save_features=a.save_features)
     print(f"{a.date}: {len(hours)} hourly scans, {land.sum():,} land cells, {len(models)} models "
           f"(texture {G['need_c02']}, MERRA-2 {G['need_m2']}) ({time.time() - T0:.0f} s)", flush=True)
 
     nt = len(hours)
     names = [f"p_{k}" for k in models] + ["abi6_clear", "sza"]
     arr = {k: np.full((nt, nla * nlo), 255, np.uint8) for k in names}
+    if a.save_features:
+        fnames = ["saa"] + sorted({f"f_{f}" for f in feats if f.startswith(DYN_PREFIX)} | {"f_lst", "f_abi6_clear"})
+        arr["sza"] = np.full((nt, nla * nlo), np.nan, np.float16)
+        arr.update({k: np.full((nt, nla * nlo), np.nan, np.float16) for k in fnames})
+        names += fnames
     times = np.array([np.datetime64(AF.scan_mid(k).replace(tzinfo=None), "s") for _, k in hours])
     got = np.zeros(nt, bool)
     with mp.get_context("fork").Pool(min(a.workers, nt), initializer=_init) as pool:
@@ -218,12 +273,39 @@ def main():
     for k in names:
         ds[k] = (("time", "lat", "lon"), arr[k].reshape(nt, nla, nlo))
         enc[k] = {"zlib": True, "complevel": 4, "_FillValue": 255, "chunksizes": (1, nla, nlo)}
+        if arr[k].dtype == np.float16:  # netCDF has no float16: float32 holding float16 values (zero low bits, so
+            ds[k] = ds[k].astype(np.float32)  # shuffle + zlib compress them away); NaN = no data
+            enc[k] = {"zlib": True, "complevel": 4, "shuffle": True, "chunksizes": (1, nla, nlo), "dtype": "f4"}
         if k.startswith("p_"):
             enc[k].update(scale_factor=1 / 250, dtype="uint8")
             ds[k].attrs.update(long_name=f"P(clear), model window_inst_{k[2:]}")
     ds["scan_ok"] = ("time", got)
     ds["land"] = (("lat", "lon"), land)
     ds["ebf_pct"] = (("lat", "lon"), modis.lc["ebf"].astype(np.float32))
+    z2 = {"zlib": True, "complevel": 4, "shuffle": True}
+    enc.update(land=z2, ebf_pct=z2)
+    if a.save_features:
+        for v in ("bsa_b2", "bsa_b6", "bsa_b7", "wsa_b7", "snow_pct", "quality"):
+            ds[f"alb_{v}"] = (("lat", "lon"), modis.raw[v].astype(np.float16).astype(np.float32))
+            enc[f"alb_{v}"] = z2
+        ds.attrs.update(albedo_date=modis.albedo_date, static_file="../static_grid.nc",
+                        features="f_*: model inputs at float16 precision, see script docstring")
+        # day-independent fields (land cover, view geometry) once per record, next to the year folders
+        st = os.path.join(os.path.dirname(os.path.abspath(a.out_dir)), "static_grid.nc")
+        if not os.path.exists(st):
+            S = xr.Dataset(coords=dict(lat=lat.astype(np.float32), lon=lon.astype(np.float32)))
+            S["land"] = (("lat", "lon"), land)
+            for v in ("ebf", "forest", "water"):
+                S[f"{v}_pct"] = (("lat", "lon"), modis.lc[v].astype(np.float32))
+            for tag, slon in (("goes", 75.2), ("85w", 85.0)):
+                vza, vaa = view_angles(LA, LO, -slon)
+                S[f"vza_{tag}"], S[f"vaa_{tag}"] = (("lat", "lon"), vza), (("lat", "lon"), vaa)
+            S.attrs.update(note="vza/vaa: view zenith/azimuth (deg, azimuth clockwise from north, ground to satellite) "
+                                "from GOES-East (75.2 W, the ABI view) and the GeoCarb slot (85 W); MODIS MCD12C1 2022",
+                           script=os.path.relpath(__file__, REPO))
+            tmp_st = f"{st}.{os.getpid()}.part"
+            S.to_netcdf(tmp_st, encoding={k: z2 for k in S.data_vars})
+            os.replace(tmp_st, st)
     ds.attrs.update(date=a.date, models=",".join(models), footprint_deg=0.05, script=os.path.relpath(__file__, REPO),
                     note="first ABI full-disk scan of each UTC hour; time = scan midpoint")
     out = os.path.join(a.out_dir, f"hourly_{a.date}.nc")
