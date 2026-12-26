@@ -13,6 +13,7 @@
 # exists are skipped, so a task can simply be resubmitted.
 #   FIRST=2022-01 sbatch --array=0-47%4 scripts/clouds/submit_geocarb_hourly_record.sbatch      # task i = FIRST + i months
 #   (a second array on atmos2: sbatch -p atmos2 --array=24-47%4 ...; give each array a disjoint task range)
+#   REDO_FALLBACK=1 also reruns days written with the same-day-of-2022 albedo fallback (after new MCD43C3 arrives)
 set -uo pipefail
 cd /scratch/scrowel3_lab/geocarb_simulator
 PY=/gpfs/fs1/home/scrowel3/miniforge3/envs/analysis/bin/python
@@ -27,6 +28,10 @@ echo "$MONTH ($NDAYS days) on $(hostname) -> $OUT"
 fail=0
 for d in $(seq -w 1 "$NDAYS"); do
     DATE=${MONTH}-$d
+    if [ -n "${REDO_FALLBACK:-}" ] && [ -f "$OUT/hourly_${DATE}.nc" ] && $PY -c "import sys, netCDF4; \
+sys.exit(0 if 'same day of 2022' in netCDF4.Dataset(sys.argv[1]).albedo_date else 1)" "$OUT/hourly_${DATE}.nc" 2>/dev/null; then
+        echo "redo $DATE (was run with the 2022 albedo fallback)"; rm -f "$OUT/hourly_${DATE}.nc"
+    fi
     [ -f "$OUT/hourly_${DATE}.nc" ] && { echo "skip $DATE"; continue; }
     TMP=${TMPDIR:-/tmp}/gcrecord_${SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID}; mkdir -p "$TMP"
     $PY -u scripts/clouds/geocarb_hourly_grid.py --date "$DATE" --workers "$SLURM_CPUS_PER_TASK" --tmp "$TMP" \

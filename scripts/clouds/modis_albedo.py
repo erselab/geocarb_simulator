@@ -119,7 +119,8 @@ def main():
     enc = {k: {"zlib": True, "complevel": 4} for k in LAYERS}
     for k in LAYERS:
         ds[k].encoding.update(enc[k])
-    ds.to_netcdf(out, encoding=enc)
+    ds.to_netcdf(out + ".part", encoding=enc, format="NETCDF4")  # readers glob *.nc: publish atomically
+    os.replace(out + ".part", out)
     print(f"wrote {out}: {len(times)} dates", flush=True)
 
 
