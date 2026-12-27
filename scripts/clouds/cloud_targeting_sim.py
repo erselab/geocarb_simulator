@@ -113,7 +113,7 @@ def main():
                         acc.setdefault((kf, "clim", 0.0), []).append(base)
                         acc.setdefault((kf, "oracle", 1.0), []).append(orc)
                         for ph in phis:
-                            nf = int(round(ph * K))
+                            nf = min(K, max(1, int(round(ph * K)))) if ph > 0 else 0
                             acc.setdefault((kf, "nowcast", ph), []).append(v[choose(c, fc, K, nf, avail)].sum())
                             acc.setdefault((kf, "oracle_flex", ph), []).append(v[choose(c, v, K, nf, avail)].sum())
             for (kf, pol, ph), ys in acc.items():
@@ -137,7 +137,7 @@ def main():
         ax.set_title(f"K = {int(100 * kf)}% of available boxes")
         ax.set_xlabel("lead time of the image (min)")
         ax.axhline(0, color="k", lw=0.5)
-    np.atleast_1d(axs)[0].set_ylabel("extra expected clear soundings vs climatological schedule (%)")
+    np.atleast_1d(axs)[0].set_ylabel("gain in expected clear soundings\nvs climatological schedule (%)")
     np.atleast_1d(axs)[0].legend(fontsize=7)
     fig.suptitle(f"Near-real-time targeting, {a.region}, {a.scale}° boxes, {a.var} ({a.src})")
     fig.tight_layout()

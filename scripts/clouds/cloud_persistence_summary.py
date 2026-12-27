@@ -118,14 +118,22 @@ def efold(df):
     for key, g in d.groupby(["var", "scale", "region", "season", "lst"]):
         g = g.sort_values("lag_min")
         lag, r = np.r_[0, g.lag_min.values], np.r_[1, g.r.values]
+        # use the leading run of finite lags: late local hours have no partner scan at long lags
+        bad = np.flatnonzero(~np.isfinite(r))
+        m = bad[0] if bad.size else r.size
+        lag, r = lag[:m], r[:m]
         below = np.flatnonzero(r < 1 / np.e)
-        if below.size == 0 or not np.isfinite(r).all():
-            e = np.nan if not np.isfinite(r).all() else np.inf
+        if m < 2:
+            e = np.nan
+        elif below.size == 0:
+            e = np.inf  # still above 1/e at max_lag_min (lower bound)
         else:
             k = below[0]
             e = lag[k - 1] + (lag[k] - lag[k - 1]) * (r[k - 1] - 1 / np.e) / (r[k - 1] - r[k])
+        n1 = g.n.values[0] if len(g) else 0
         rows.append(dict(zip(["var", "scale", "region", "season", "lst"], key), efold_min=e,
-                         n=int(g.n.min()) if np.isfinite(g.n.min()) else 0))
+                         max_lag_min=lag[-1] if m else np.nan,
+                         n=int(n1) if np.isfinite(n1) else 0))
     return pd.DataFrame(rows)
 
 
@@ -167,11 +175,17 @@ def fig_efold_hour(ef, src, regions, var="p_qf0_all_c02", scale="0.25"):
     fig, axs = plt.subplots(1, 4, figsize=(16, 4), sharey=True)
     for ax, se in zip(axs, ["DJF", "MAM", "JJA", "SON"]):
         for rg in regions:
-            g = d[(d.region == rg) & (d.season == se)].sort_values("lst")
-            ax.plot(g.lst.astype(int), g.efold_min.clip(upper=12 * 60) / 60, "-o", ms=3, label=rg)
+            g = d[(d.region == rg) & (d.season == se)].copy()
+            g["h"] = g.lst.astype(int)
+            g = g.sort_values("h")
+            fin = np.isfinite(g.efold_min)
+            ln, = ax.plot(g.h, g.efold_min.where(fin) / 60, "-o", ms=3, label=rg)
+            lb = g[np.isinf(g.efold_min)]  # still above 1/e at the last lag available that day
+            ax.plot(lb.h, lb.max_lag_min / 60, "^", mfc="none", color=ln.get_color(), ms=6)
         ax.set_title(se)
         ax.set_xlabel("local solar hour of the image")
     axs[0].set_ylabel("anomaly e-folding time (h)")
+    axs[0].plot([], [], "^", mfc="none", color="k", label="lower bound (r > 1/e to end of day)")
     axs[0].legend(fontsize=7)
     fig.suptitle(f"{VLABEL[var]}, {scale}° boxes: how long a departure from climatology lasts ({src})")
     fig.tight_layout()
