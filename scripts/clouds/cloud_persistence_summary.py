@@ -28,7 +28,8 @@ PLOTS = os.path.join(REPO, "plots/clouds")
 SEASON = {12: "DJF", 1: "DJF", 2: "DJF", 3: "MAM", 4: "MAM", 5: "MAM", 6: "JJA", 7: "JJA", 8: "JJA",
           9: "SON", 10: "SON", 11: "SON"}
 VLABEL = {"p_qf0_all_c02": "P(QF=0), 7 km model", "p_qf0_all_1x1_c02": "P(QF=0), 2 km model",
-          "abi6_clear": "ABI 6 km clear"}
+          "abi6_clear": "ABI 6 km clear", "p_qf0_1km_ext": "P(QF=0), 1 km$^2$ extrapolated"}
+TAG = ""
 
 
 def load(src):
@@ -164,7 +165,7 @@ def fig_skill(df, src, regions, var="p_qf0_all_c02"):
     axs.ravel()[0].legend(fontsize=7)
     fig.suptitle(f"{VLABEL[var]}: skill of the latest image at lead L ({src}; dotted: naive persistence)")
     fig.tight_layout()
-    out = os.path.join(PLOTS, f"persistence_skill_{src}_{var}.png")
+    out = os.path.join(PLOTS, f"persistence_skill_{src}{TAG}_{var}.png")
     fig.savefig(out, dpi=130)
     plt.close(fig)
     return out
@@ -189,7 +190,7 @@ def fig_efold_hour(ef, src, regions, var="p_qf0_all_c02", scale="0.25"):
     axs[0].legend(fontsize=7)
     fig.suptitle(f"{VLABEL[var]}, {scale}° boxes: how long a departure from climatology lasts ({src})")
     fig.tight_layout()
-    out = os.path.join(PLOTS, f"persistence_efold_{src}_{var}_{scale}.png")
+    out = os.path.join(PLOTS, f"persistence_efold_{src}{TAG}_{var}_{scale}.png")
     fig.savefig(out, dpi=130)
     plt.close(fig)
     return out
@@ -198,7 +199,12 @@ def fig_efold_hour(ef, src, regions, var="p_qf0_all_c02", scale="0.25"):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", default="record", choices=["record", "10min"])
+    ap.add_argument("--out", default=None, help="stats directory (default results/clouds/persistence)")
+    ap.add_argument("--tag", default="", help="suffix for figure names, e.g. _1km")
     a = ap.parse_args()
+    global OUT, TAG
+    OUT = a.out or OUT
+    TAG = a.tag
     meta, S, SP, nf = load(a.src)
     df = table(meta, S, meta["step"])
     df.to_csv(os.path.join(OUT, f"summary_{a.src}.csv"), index=False)
@@ -210,7 +216,7 @@ def main():
             "Cerrado", "Mesoamerica"]
     for v in meta["vars"]:
         print(fig_skill(df, a.src, regs, v))
-    print(fig_efold_hour(ef, a.src, regs[:6]))
+    print(fig_efold_hour(ef, a.src, regs[:6], var=meta["vars"][0]))
     print(f"{nf} months; wrote summary_{a.src}.csv, efold_{a.src}.csv, spells_{a.src}.csv")
 
 

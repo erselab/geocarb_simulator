@@ -79,7 +79,11 @@ def read_day(f, var, nslot, step):
     d = xr.open_dataset(f)
     ok = d.scan_ok.values
     k = slots_of(d.time.values, step)
-    x = d[var].values.astype(np.float32)
+    if var == "p_qf0_1km_ext":  # 1 km^2 footprint extrapolated from the four window sizes (footprint_size_extrap.py)
+        from footprint_size_extrap import VARS as FV, p_1km
+        x = p_1km(np.stack([d[v].values.astype(np.float32) for v in FV["qf0"]]))
+    else:
+        x = d[var].values.astype(np.float32)
     if var == "abi6_clear":
         x[x > 1] = np.nan
     out = np.full((nslot,) + x.shape[1:], np.nan, np.float32)
@@ -349,8 +353,12 @@ def main():
     ap.add_argument("--min-count", type=int, default=20, help="clim: fewest valid days per cell, month and hour")
     ap.add_argument("--max-days", type=int, default=0, help="testing: first N days of the month")
     ap.add_argument("--out", default=OUT)
+    ap.add_argument("--vars", default="", help="comma list overriding VARS, e.g. p_qf0_1km_ext,p_qf0_all_1x1_c02 "
+                    "(use with a separate --out)")
     a = ap.parse_args()
     globals()["OUT"] = a.out
+    if a.vars:
+        globals()["VARS"] = a.vars.split(",")
     {"prep": prep, "clim": clim, "lags": lags}[a.step](a)
 
 
