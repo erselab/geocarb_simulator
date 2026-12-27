@@ -19,6 +19,8 @@ Output: results/clouds/geocarb_hourly/hourly_<YYYY-MM-DD>.nc with dims (time, la
   sza         solar zenith angle at the scan midpoint (deg, uint8; 255 where not computed)
   scan_time   midpoint of each scan; land: the land mask; ebf_pct: MODIS evergreen broadleaf %
 
+--every-scan uses every 10-min full-disk scan of each hour instead (scans_<YYYY-MM-DD>.nc; for cloud persistence and
+near-real-time targeting studies).
 --save-features (for the multi-year record and later simulated trace-gas observations) also stores, per scan,
 every time-varying model input as f_<name> (ABI clear-sky-mask features inst_*, band-2 texture c02_*, abi6 and lst;
 float16 precision, stored as float32), sza and the solar azimuth saa at the same precision instead of uint8 degrees,
@@ -202,6 +204,8 @@ def main():
     ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"))
     ap.add_argument("--max-hours", type=int, default=0, help="testing: only the first N hours")
     ap.add_argument("--save-features", action="store_true", help="also store all model inputs and full geometry")
+    ap.add_argument("--every-scan", action="store_true",
+                    help="every ACMF full-disk scan of each hour (10 min), not just the first; writes scans_<date>.nc")
     ap.add_argument("--albedo-max-days", type=int, default=16,
                     help="with no MCD43C3 sample this close, use the same month/day of 2022")
     a = ap.parse_args()
@@ -225,7 +229,9 @@ def main():
     for h in range(h0, h1):
         th = day.replace(tzinfo=timezone.utc) + timedelta(hours=h)
         ks = [k for k in AF.list_hour(th) if key_time(k).hour == th.hour and key_time(k).date() == day.date()]
-        if ks:
+        if ks and a.every_scan:
+            hours += [(h, k) for k in sorted(ks, key=key_time)]
+        elif ks:
             hours.append((h, min(ks, key=key_time)))  # first scan of the hour
         else:
             print(f"  no ACMF scan in hour {h:02d}", flush=True)
@@ -307,8 +313,8 @@ def main():
             S.to_netcdf(tmp_st, encoding={k: z2 for k in S.data_vars})
             os.replace(tmp_st, st)
     ds.attrs.update(date=a.date, models=",".join(models), footprint_deg=0.05, script=os.path.relpath(__file__, REPO),
-                    note="first ABI full-disk scan of each UTC hour; time = scan midpoint")
-    out = os.path.join(a.out_dir, f"hourly_{a.date}.nc")
+                    note=("every" if a.every_scan else "first") + " ABI full-disk scan of each UTC hour; time = scan midpoint")
+    out = os.path.join(a.out_dir, f"{'scans' if a.every_scan else 'hourly'}_{a.date}.nc")
     # p_* are stored already scaled (uint8 = P*250): write raw integers, let readers apply scale_factor
     for k in names:
         if k.startswith("p_"):
