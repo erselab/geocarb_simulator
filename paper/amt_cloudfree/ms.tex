@@ -372,6 +372,13 @@ The change is in the mask, not in the sky. At the OCO-3 matchups over forest in 
 falls from 0.35 (GOES-16) to 0.24 (GOES-19), while the OCO-3 QF\,=\,0 rate is unchanged or higher (7~km: 3.2 and 3.4\,\%;
 2~km: 7.5 and 8.5\,\%). The QF\,=\,0 models remain calibrated across the switch (GOES-19 forest predictions are 90--95\,\%
 of observed), so the 2022--2025 record can be used as one series, but the raw ABI mask cannot.
+The change is a reshuffling between the mask's two clear categories rather than more cloud detection: over forest, the
+share of footprints flagged ``clear'' falls from 33 to 27\,\%, ``probably clear'' rises from 8 to 13\,\%, and the cloudy
+categories are unchanged (59 and 60\,\%). It is confined to dark forest scenes of intermediate brightness (band-2
+reflectance 0.07--0.20), where GOES-19 reports ``clear'' about half as often at the same reflectance, while the curve over
+other land is nearly the same. Clear forest scenes appear about 10\,\% darker in GOES-19 band 2 (median reflectance 0.047
+against 0.052), and their sub-pixel texture at matched reflectance is not lower, so the shift points to calibration and
+mask thresholds over dark surfaces, not to lower instrument noise.
 
 %% ---------------------------------------------------------------------------------------------
 \section{Diurnal and seasonal cycle of clear scenes}
