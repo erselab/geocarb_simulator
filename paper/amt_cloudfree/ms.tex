@@ -59,6 +59,10 @@ same revisit effect appears in the Sentinel-2 record itself: where two orbit tra
 29\,\% in 97\,\% of cells. Revisit frequency and footprint size therefore both matter. Clear scenes are 2--5 times more frequent at
 08--10 local solar time than in the early afternoon, and footprints of 2--3~km double to triple the share of 1$^\circ$
 regions observed at least once per scan over the Amazon, at a random \xco\ error of 1.0--1.5~ppm per 10~s sounding.
+Extrapolating across footprint sizes, and checking against Sentinel-2, a 1~km footprint would see 1.4--1.5 times
+more clear scenes than a 2~km one. Over the forest the clear-sky pattern decorrelates in about 2~h, so a schedule
+re-targeted from a 10~min old image gains 43\,\% more usable soundings than a climatological one, but only 9\,\% from
+a 2~h old image. Cloud motion adds little to these forecasts.
 \end{abstract}
 
 %% ---------------------------------------------------------------------------------------------
@@ -98,9 +102,11 @@ each OCO-3 screening stage (Sects.~\ref{sec:data}--\ref{sec:skill});
 (ii) characterise the diurnal and seasonal cycle of clear scenes and the reasons soundings fail (Sect.~\ref{sec:diurnal});
 (iii) reproduce the Sentinel-2 analysis of \citet{Frankenberg2024} and use it as an independent, out-of-sample
 test of the model in 2022 and 2023 (Sect.~\ref{sec:s2});
-(iv) revisit the revisit question with the model and with the Sentinel-2 data themselves (Sect.~\ref{sec:gaps}); and
-(v) translate usable-sounding counts into random \xco\ and \xch\ errors as a function of footprint size and integration
-time (Sect.~\ref{sec:precision}).
+(iv) revisit the revisit question with the model and with the Sentinel-2 data themselves (Sect.~\ref{sec:gaps});
+(v) measure how long a clear-sky forecast stays useful and what near-real-time targeting would gain
+(Sect.~\ref{sec:persistence}); and
+(vi) translate usable-sounding counts into random \xco\ and \xch\ errors as a function of footprint size and integration
+time (Sect.~\ref{sec:precision}), including an extrapolation to 1~km footprints tested against Sentinel-2.
 
 %% ---------------------------------------------------------------------------------------------
 \section{Data}
@@ -200,7 +206,9 @@ models are refitted on all windows. Grouped permutation importance is evaluated 
 For application we evaluate the models on every land cell (MODIS water $<10$\,\%) of a 0.05$^\circ$ grid with SZA
 $<80^\circ$, using the first ABI scan of each UTC hour 09--23, for 87 days in 12 weeks spread over 2022 and 2026. Viewing
 geometry is computed from a notional GeoCarb position at 85$^\circ$\,W. For the Sentinel-2 comparisons we also built
-cell-mean hourly probabilities for 505 1$^\circ$ Amazon cells for 2022--2025.
+cell-mean hourly probabilities for 505 1$^\circ$ Amazon cells for 2022--2025. For the persistence analysis
+(Sect.~\ref{sec:persistmethod}) the full grid was run for every day of 2022--2025 and for all 10-minute scans of four
+months of 2023.
 
 \subsection{Sentinel-2 reproduction and calibration}
 \label{sec:s2method}
@@ -236,6 +244,41 @@ error is $\sigma = a/(1+b\,\mathrm{SNR}^c)$ with the coefficients of \citet{Moor
 soundings per grid cell are the QF\,=\,0 probability of the model for that size times the number of footprints in the
 cell. We checked the SNR parametrisation with 26\,880 nonlinear one-dimensional full-physics retrievals per configuration
 (aerosol scattering on; scale-factor and profile state vectors; median and ginput \citep{Laughner2023} priors).
+
+
+\subsection{Persistence and near-real-time targeting}
+\label{sec:persistmethod}
+
+To ask how long a clear-sky forecast stays useful, we ran the models over the full 2022--2025 record (first ABI scan of
+each UTC hour 09--23, every day, 0.05$^\circ$ land grid from 35$^\circ$\,S to 20$^\circ$\,N) and over every 10-minute
+scan of one month per season in 2023 (January, April, July and October). Probabilities are averaged to 0.25$^\circ$ and
+1$^\circ$ boxes. For each box we subtract a climatology by month and local hour and forecast the anomaly at lag $\tau$
+by damped persistence, $\hat{a}(t+\tau)=\rho(\tau)\,a(t)$. The damping $\rho$ is fitted on the other years (record) and
+the skill is $1-\mathrm{MSE}/\mathrm{MSE}_{\mathrm{clim}}$, so zero means no better than climatology. The $e$-folding
+time is the lag at which the anomaly autocorrelation falls to $1/e$.
+
+The value of an image for scheduling is tested with a simple targeting experiment. In each region and hour a scheduler
+may observe a fixed share $K$ of the 1$^\circ$ boxes (5, 20 or 50\,\%). The climatological schedule picks the boxes with
+the highest climatological probability; the nowcast schedule picks them by the damped-persistence forecast from an image
+$\tau$ earlier; the oracle picks them using the probability at the observation time itself. A share $\phi$ of the boxes
+can be re-targeted and the rest follow climatology. The figure of merit is the expected number of usable soundings,
+relative to the climatological schedule.
+
+Cloud motion is estimated from the ABI clear mask by the integer shift (up to 6 grid cells) that maximises the
+correlation between images 30 minutes apart in 2$^\circ$ tiles. We compare forecasts that keep the image in place
+(Eulerian) with forecasts that move it with the estimated motion (Lagrangian).
+
+\subsection{Extrapolation to 1~km footprints}
+\label{sec:fsmethod}
+
+The smallest window we can train on is one OCO-3 footprint ($\sim$3.5~km$^2$, ``2~km''). Below that we extrapolate along
+the four window sizes. If a window of $N$ footprints is clear with probability $P(N)$, independent footprints would give
+$P(N)=P_1^{\,N}$ and fully correlated ones $P(N)=P_1$. We fit the intermediate form $P(N)=P_1^{\,N^{\beta}}$, which is
+linear in $\log(-\log P)$ against $\log N$, separately for every grid cell and scan, using $N=12, 4, 2, 1$, and evaluate it
+at $N=1/3.5$ (1~km$^2$). Uncertainty from the footprint area is estimated with areas of 3 and 4~km$^2$. We test the form by
+holding out the 2~km model (fit on 12, 4, 2) and on Sentinel-2 Cloud Score+ at all 50 OCO-3 calibration cells for 2022
+(6165 cell-dates). In the Sentinel-2 data, 1~km squares and 2~km tiles are scanned on the $\sim$50~m grid with the same
+0.2\,\% rule, so the 1~km clear fraction can be compared directly with the value extrapolated from 2--8~km tiles.
 
 %% ---------------------------------------------------------------------------------------------
 \section{Model skill}
@@ -325,6 +368,10 @@ Models trained on one period predict the other with unchanged AUC (0.956--0.968)
 discrimination on GOES-19 but under-predict clear scenes by about 3 points, because GOES-19's mask flags more cloud.
 Training on both with a satellite indicator removes this bias (GOES-16 observed and predicted 29.4 and 29.5\,\%, GOES-19
 28.5 and 28.3\,\% for the 7~km A-band target).
+The change is in the mask, not in the sky. At the OCO-3 matchups over forest in July--September, the ABI clear fraction
+falls from 0.35 (GOES-16) to 0.24 (GOES-19), while the OCO-3 QF\,=\,0 rate is unchanged or higher (7~km: 3.2 and 3.4\,\%;
+2~km: 7.5 and 8.5\,\%). The QF\,=\,0 models remain calibrated across the switch (GOES-19 forest predictions are 90--95\,\%
+of observed), so the 2022--2025 record can be used as one series, but the raw ABI mask cannot.
 
 %% ---------------------------------------------------------------------------------------------
 \section{Diurnal and seasonal cycle of clear scenes}
@@ -497,6 +544,51 @@ orbit tracks, the mean of the three longest data-free periods with both tracks (
 \end{figure*}
 
 %% ---------------------------------------------------------------------------------------------
+\section{How long does a clear-sky forecast last?}
+\label{sec:persistence}
+
+A geostationary instrument can choose where to look. Whether a recent image helps depends on how long the clear-sky
+pattern persists. Figure~\ref{fig:persist} shows damped-persistence skill for the 7~km QF\,=\,0 probability at 0.25$^\circ$.
+Over all land the skill is 0.61, 0.36 and 0.24 at 1, 2 and 3~h. Over forest it is 0.38, 0.12 and 0.04, and in southern
+South America 0.69, 0.49 and 0.38. The $e$-folding time is about 2~h over forest (114~min; Western Amazon 130, Guiana
+Shield 108), 4.6~h in the Atlantic Forest and 8.6~h in southern South America. The 10-minute scans agree with the hourly
+record where they overlap (forest 0.33 at 60~min against 0.38) and add the short lags: forest skill is 0.92 at 10~min and
+0.66 at 30~min.
+
+\begin{figure*}[t]
+\includegraphics[width=12cm]{persistence_skill_record_p_qf0_all_c02.png}
+\caption{Damped-persistence skill of the 7~km QF\,=\,0 probability against lag, 0.25$^\circ$ boxes, 2022--2025 hourly
+record, by region (cross-validated across years). Zero is the climatology by month and local hour.}
+\label{fig:persist}
+\end{figure*}
+
+Persistence depends on footprint size. The 2~km probability is more persistent than the 7~km one (forest 0.46/0.19/0.09
+at 1/2/3~h, $e$-folding 149~min), because a 2~km window needs only one footprint to stay clear, not twelve. The
+extrapolated 1~km probability (Sect.~\ref{sec:onekm}) adds a further 0.01--0.02 (forest 0.48/0.20/0.10). The skill is
+the same in each of the four years (forest 0.34--0.42 at 1~h for 7~km), with no step at the change from GOES-16 to
+GOES-19 in April 2025.
+
+The targeting experiment turns this into soundings (Fig.~\ref{fig:target}). With 5\,\% of forest boxes observable per
+hour and full re-targeting, an image 10~min old gains 43\,\% more usable soundings than the climatological schedule,
+close to the oracle's 45\,\%. The gain falls to 35\,\% at 30~min, 23\,\% at 1~h and 9\,\% at 2~h, and is negligible after
+4~h in the hourly record. Over all land, where clear areas last longer, a 2~h old image still gains 19--20\,\%. Larger
+observable shares reduce all gains, because climatology already covers most of the clear area.
+
+\begin{figure*}[t]
+\includegraphics[width=12cm]{targeting_gain_10min_p_qf0_all_c02_1_forest.png}
+\caption{Gain in expected usable soundings over a climatological schedule when the observed 1$^\circ$ forest boxes are
+chosen from an image of the given age (10-minute scans, four months of 2023), for observable shares $K$ and re-targeting
+shares $\phi$. The oracle uses the probability at the observation time.}
+\label{fig:target}
+\end{figure*}
+
+Clouds over the forest do move (mean $\sim$6~m\,s$^{-1}$; a third of tiles show no measurable shift in 30~min), but they
+form and decay faster than they move. Moving the ABI clear mask with the estimated motion raises its 30~min skill by
+only 0.01--0.03 (forest 0.36 to 0.39), consistently in all four months, and moving the model probability lowers its
+skill by 0.02--0.09. Over tropical forest the practical gain therefore comes from image freshness, not from advecting
+the cloud field: a schedule should use the most recent scan and re-target within about an hour.
+
+%% ---------------------------------------------------------------------------------------------
 \section{Footprint size, integration time and random error}
 \label{sec:precision}
 
@@ -527,6 +619,49 @@ depending on the prior; the parametrisation's 0.63--0.73 and 1.68--1.93~ppm (E23
 Convergence is 99.8--99.9\,\%, and error/posterior-$\sigma$ distributions have standard deviations of 0.96--1.12 for the
 scale-factor retrievals; profile retrievals are conservative by 15--25\,\%.
 
+
+\subsection{Below the OCO-3 footprint: 1~km}
+\label{sec:onekm}
+
+Figure~\ref{fig:fsize} shows the extrapolation to 1~km$^2$. The fitted $\beta$ is 0.08 over forest and 0.19 over all
+land, i.e. footprints within a window are strongly but not fully correlated. Held-out 2~km values are predicted without
+bias (RMSE 0.02--0.04 when fitted on 12, 4 and 2 footprints). Over all land the mean clear probability rises from 13.4\,\%
+at 2~km to 18.3\,\% at 1~km ($\times$1.37; footprint-area uncertainty $\pm$3\,\%). Over forest it rises from 3.8 to
+5.8\,\% ($\times$1.50), with the largest relative gains where clear scenes are rarest: Guiana Shield $\times$1.8,
+Mesoamerica $\times$1.8 and the Chocó $\times$2.1.
+
+\begin{figure*}[t]
+\includegraphics[width=12cm]{footprint_size_extrap_qf0.png}
+\caption{Mean QF\,=\,0 probability against footprint area by region, 2022--2025. Symbols are the four trained window
+sizes; the extrapolation to 1~km$^2$ uses $P(N)=P_1^{\,N^{\beta}}$ fitted per grid cell and scan.}
+\label{fig:fsize}
+\end{figure*}
+
+The Sentinel-2 test supports these numbers on average (Fig.~\ref{fig:s2onekm}). Over 6165 cell-dates in 2022, the 1~km
+clear fraction is 20.8\,\% south of the equator (extrapolated from the Sentinel-2 2--8~km tiles: 21.8\,\%), 19.6\,\% in the
+Atlantic Forest (21.1\,\%) and 6.8\,\% north of the equator (6.8\,\%). Relative to the 2~km tile the gain is $\times$1.20,
+$\times$1.22 and $\times$1.63, comparable to the model's. The form fails in two ways at single cells. In the cloudiest
+cells (Guiana Shield) it under-predicts the 1~km fraction by up to a factor of 2--3, and on dates when no 2~km tile is
+clear it predicts nothing, although Sentinel-2 still finds clear 1~km squares on a few of them (0.01\,\% of the area).
+Between 17\,\% (south) and 39\,\% (north) of the clear 1~km squares lie inside cloudy 2~km tiles. These are
+small gaps between clouds that no 2~km measurement can locate, which is why extrapolated 1~km values are best read as
+regional means, not as maps.
+
+\begin{figure*}[t]
+\includegraphics[width=12cm]{s2_1km_extrapolation_test.png}
+\caption{Sentinel-2 Cloud Score+ test of the 1~km extrapolation at the 50 OCO-3 calibration cells, 2022: observed 1~km
+clear fraction against the value extrapolated from 2--8~km tiles, by cell and by 2~km cloud-free bin.}
+\label{fig:s2onekm}
+\end{figure*}
+
+Our numbers are also consistent with the footprint-size curves of \citet[their Fig.~3]{Frankenberg2024} for the central
+Amazon. Their mean cloud-free fraction rises by about $\times$1.4 from 2 to 1~km in both the dry (July--September) and wet
+(December--May) seasons, and the share of nearly blank scenes ($<0.1$\,\% clear) falls from 39 to $\sim$29\,\% (dry) and
+55 to $\sim$40\,\% (wet). In five equatorial Amazon cells of our Sentinel-2 data the mean rises by $\times$1.34 (dry) and
+$\times$1.56 (wet), and the share of nearly blank scenes falls from 38 to 19\,\% and from 66 to 46\,\%. A 1~km footprint
+therefore captures about a third, in logarithmic terms, of the gain \citet{Frankenberg2024} find in going from 2~km to
+200~m.
+
 %% ---------------------------------------------------------------------------------------------
 \section{Discussion}
 \label{sec:discussion}
@@ -555,6 +690,16 @@ geostationary imagers would need their own matchups.
 gap statistics assume every cell can be observed at every sampled time.
 (5) The QF\,=\,0 target inherits OCO-3 v11r filter choices; a different retrieval algorithm would shift the absolute
 yields.
+(6) The 1~km values are extrapolated, not trained. They match Sentinel-2 in regional means but under-predict the
+cloudiest cells, and they cannot place the clear 1~km gaps that lie inside cloudy 2~km footprints.
+(7) The targeting experiment ignores slew time and scan geometry; the gains are upper bounds for a given observable share.
+
+\paragraph{Using images to schedule observations.} The persistence results set a time scale for geostationary
+scheduling over tropical forest. An image is worth almost as much as perfect knowledge if it is 10~min old, worth half
+as much at about 40~min and worth little after 2~h (Sect.~\ref{sec:persistence}). Because the clear patches form and
+decay in place faster than they drift, moving the last image with the wind does not extend this horizon. A mission that
+can re-point within tens of minutes of an ABI scan, or that carries its own cloud imager, gains 20--40\,\% more usable
+soundings over the forest; one that plans hours ahead gains little over a climatological schedule that favours mid-morning.
 
 \paragraph{Implications for mission design.} Revisit frequency and footprint size are complementary, not alternatives.
 Repeated looks shorten the longest data-free periods by large factors (88 to 11 days at hourly sampling in our model, and
@@ -573,7 +718,9 @@ Sentinel-2 Cloud Score+ analysis, thresholds set on 2022 hold in 2023 (pass rate
 threshold has to be refitted but then also holds from one year to the next. The model is conservative at Sentinel-2 sampling. Both the model and the Sentinel-2 record show that more frequent
 observation shortens the longest data-free periods over the Amazon: from 78--88 days at a 5-day cadence to about two
 weeks with three or more looks per day. For a geostationary imaging spectrometer the most productive design combines
-small (2--3~km) footprints with frequent, mid-morning-weighted revisits.
+small (2--3~km) footprints with frequent, mid-morning-weighted revisits. Going to 1~km would add a further 40--50\,\%
+clear scenes. Over the forest a clear-sky forecast decays within about 2~h, so near-real-time re-targeting pays off only
+if images reach the scheduler within tens of minutes.
 
 %% ---------------------------------------------------------------------------------------------
 \codedataavailability{OCO-3 v11r data are available from the NASA GES DISC; GOES ABI data from the NOAA Open Data
