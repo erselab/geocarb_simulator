@@ -276,8 +276,9 @@ the four window sizes. If a window of $N$ footprints is clear with probability $
 $P(N)=P_1^{\,N}$ and fully correlated ones $P(N)=P_1$. We fit the intermediate form $P(N)=P_1^{\,N^{\beta}}$, which is
 linear in $\log(-\log P)$ against $\log N$, separately for every grid cell and scan, using $N=12, 4, 2, 1$, and evaluate it
 at $N=1/3.5$ (1~km$^2$). Uncertainty from the footprint area is estimated with areas of 3 and 4~km$^2$. We test the form by
-holding out the 2~km model (fit on 12, 4, 2) and on Sentinel-2 Cloud Score+ at all 50 OCO-3 calibration cells for 2022
-(6165 cell-dates). In the Sentinel-2 data, 1~km squares and 2~km tiles are scanned on the $\sim$50~m grid with the same
+holding out the 2~km model (fit on 12, 4, 2) and on Sentinel-2 Cloud Score+ at the 50 OCO-3 calibration cells and four Atlantic Forest
+cells (6165 cell-dates: 2022 at all 54, plus 2023 at the 24 cells of the out-of-sample and Atlantic
+Forest tests). In the Sentinel-2 data, 1~km squares and 2~km tiles are scanned on the $\sim$50~m grid with the same
 0.2\,\% rule, so the 1~km clear fraction can be compared directly with the value extrapolated from 2--8~km tiles.
 
 %% ---------------------------------------------------------------------------------------------
@@ -644,7 +645,7 @@ sizes; the extrapolation to 1~km$^2$ uses $P(N)=P_1^{\,N^{\beta}}$ fitted per gr
 \label{fig:fsize}
 \end{figure*}
 
-The Sentinel-2 test supports these numbers on average (Fig.~\ref{fig:s2onekm}). Over 6165 cell-dates in 2022, the 1~km
+The Sentinel-2 test supports these numbers on average (Fig.~\ref{fig:s2onekm}). Over 6165 cell-dates (2022, plus 2023 at 24 cells), the 1~km
 clear fraction is 20.8\,\% south of the equator (extrapolated from the Sentinel-2 2--8~km tiles: 21.8\,\%), 19.6\,\% in the
 Atlantic Forest (21.1\,\%) and 6.8\,\% north of the equator (6.8\,\%). Relative to the 2~km tile the gain is $\times$1.20,
 $\times$1.22 and $\times$1.63, comparable to the model's. The form fails in two ways at single cells. In the cloudiest
@@ -656,7 +657,7 @@ regional means, not as maps.
 
 \begin{figure*}[t]
 \includegraphics[width=12cm]{s2_1km_extrapolation_test.png}
-\caption{Sentinel-2 Cloud Score+ test of the 1~km extrapolation at the 50 OCO-3 calibration cells, 2022: observed 1~km
+\caption{Sentinel-2 Cloud Score+ test of the 1~km extrapolation at the 50 OCO-3 calibration cells and four Atlantic Forest cells, 2022--2023: observed 1~km
 clear fraction against the value extrapolated from 2--8~km tiles, by cell and by 2~km cloud-free bin.}
 \label{fig:s2onekm}
 \end{figure*}

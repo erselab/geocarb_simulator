@@ -186,9 +186,19 @@ Brier skill score, ABI mask only -> + band-2 texture (all land; forest EBF >= 70
 
 # The models transfer from GOES-16 to GOES-19
 
-*Figure.* GOES-16-trained models applied to Feb–Sep 2026 OCO-3 windows matched to GOES-19 (468 k windows). Discrimination holds (AUC 0.956–0.963), but clear windows are under-predicted by ~3 points (forest 2–6) because GOES-19's mask flags more cloud. Retraining on both satellites with a GOES-19 indicator removes the bias (7 km A-band clear: observed 28.5 %, predicted 28.3 %); those are the models used from here on.
+*Figure.* GOES-16-trained models applied to Feb–Sep 2026 OCO-3 windows matched to GOES-19 (468 k windows). Discrimination holds (AUC 0.956–0.963), but clear windows are under-predicted by ~3 points (forest 2–6) because GOES-19's mask calls fewer forest scenes clear (next slide). Retraining on both satellites with a GOES-19 indicator removes the bias (7 km A-band clear: observed 28.5 %, predicted 28.3 %); those are the models used from here on.
 
 ![](P/goes19_transfer.png)
+
+# GOES-19 is less sure of clear forest, not cloudier
+
+*Figure.* OCO-3 windows matched to each satellite in the same months (Feb–Sep, GOES-16 weighted to GOES-19's month mix). OCO-3 sees the same sky under both (forest A-band clear 36 %). a) Over forest, "clear" falls from 33 % to 27 % and "probably clear" rises from 8 % to 13 %; the cloudy categories are unchanged (59–60 %). b) The change is confined to dark forest scenes of reflectance 0.07–0.20 (P(clear) at 0.125: 0.40 vs 0.16); other land is unchanged. c) Clear forest reads ~10 % darker in GOES-19 band 2. d) Texture at matched reflectance is not lower, so better SNR is not the cause: calibration plus mask thresholds over dark surfaces.
+
+![](P/goes19_mask_diagnostic.png)
+
+::: notes
+1x1 matchups, SZA < 70, no glint, water < 10 %. QF = 0 forest scenes are flagged clear 99 % of the time on both satellites. Models trained on both satellites stay calibrated (forest JJAS 7 km: observed QF = 0 3.35 %, predicted 3.02 %). Script: scripts/clouds/goes19_mask_diagnostic.py; tables in results/clouds/goes19_mask/.
+:::
 
 # Signal model for every footprint and every scan
 
@@ -227,6 +237,46 @@ At 2–3 km nearly all land is covered. The cost is a somewhat higher error per 
 :::
 ::::::
 
+# Over forest a clear-sky image stays useful for ~1 h
+
+*Figure.* Skill of the latest image, relative to the month × local-hour climatology, for the ~7 km QF = 0 probability, 2022–2025 hourly record (damped persistence, fitted on the other years). At 0.25°: all land 0.61 / 0.36 / 0.24 at 1 / 2 / 3 h; forest 0.38 / 0.12 / 0.04 (e-folding ~2 h); Atlantic Forest e-folding 4.6 h. 10-min scans: forest skill 0.92 at 10 min, 0.66 at 30 min. Dotted: plain persistence, worse than climatology after 1–2 h.
+
+![](P/persistence_skill_record_p_qf0_all_c02.png)
+
+::: notes
+Smaller footprints persist longer: ~2 km forest 0.46/0.19/0.09 at 1/2/3 h (e-fold 149 min); extrapolated 1 km +0.01-0.02. Skill is the same in all four years (forest 0.34-0.42 at 1 h), no step at the GOES-19 switch (plots/clouds/persistence_by_year_*.png). Scripts: scripts/clouds/cloud_persistence*.py.
+:::
+
+# Fresh images raise the yield; cloud motion adds little
+
+*Figure.* Gain in expected usable (QF = 0) soundings over a climatological schedule when the 1° forest boxes to observe are chosen from an image of the given age (10-min scans, Jan / Apr / Jul / Oct 2023). With 5 % of boxes observable and full re-targeting, a 10-min-old image gains 43 % (oracle 45 %), falling to 23 % at 1 h and 9 % at 2 h. Gains shrink as more boxes are observable (middle, right). Advecting the cloud field adds only 0.01–0.03 skill: forest clouds form and decay faster than they move (~6 m/s).
+
+![](P/targeting_gain_10min_p_qf0_all_c02_1_forest.png)
+
+::: notes
+Line style = share of the schedule that can be re-targeted (10 / 30 / 100 %). Over all land a 2 h old image still gains 19-20 %. Advection: 2 deg tiles, integer shifts from the ABI clear mask; a third of tiles show no shift in 30 min; advecting P lowers skill by 0.02-0.09 (plots/clouds/advection_skill_10min.png). Slew time not included.
+:::
+
+# Going below the OCO-3 footprint: 1 km
+
+*Figure.* Mean QF = 0 probability against footprint area, 2022–2025. Circles: the four trained window sizes (12, 4, 2, 1 OCO-3 soundings). Stars: 1 km², extrapolated per cell and scan with P(N) = P₁\^(N\^β), N = footprint area in OCO-3 soundings. All land rises from 13.4 % at ~2 km to 18.3 % at 1 km (×1.37), forest from 3.8 % to 5.8 % (×1.50); relative gains are largest where clear scenes are rarest (Guiana Shield and Mesoamerica ×1.8).
+
+![](P/footprint_size_extrap_qf0.png)
+
+::: notes
+beta: forest 0.08, all land 0.19 (footprints in a window are strongly but not fully correlated). Holding out the 2 km model (fit on 12, 4, 2) predicts it without bias, RMSE 0.02-0.04. Footprint-area uncertainty (3-4 km2) +-3 %. Script: scripts/clouds/footprint_size_extrap.py.
+:::
+
+# Sentinel-2 confirms the 1 km gain on average
+
+*Figure.* Sentinel-2 Cloud Score+ (~50 m) at 54 cells, 6165 cell-dates (2022, plus 2023 at 24 cells). Left: the 1 km clear fraction extrapolated from 2–8 km tiles against the observed one, by cell. Right: by how cloudy the date is. Regional means agree (south 20.8 % observed vs 21.8 % extrapolated; Atlantic 19.6 vs 21.1 %; north 6.8 vs 6.8 %), a gain of ×1.2–1.6 over 2 km, close to Frankenberg et al. (2024, Fig. 3: ×1.4). But 17–39 % of clear 1 km squares lie inside cloudy 2 km tiles, and the cloudiest cells are under-predicted 2–3×: read 1 km values as regional means, not maps.
+
+![](P/s2_1km_extrapolation_test.png)
+
+::: notes
+Clear = < 0.2 % of ~50 m pixels with cs_cdf < 0.65. On dates with no clear 2 km tile, Sentinel-2 still finds 0.012 % of the area clear at 1 km. Script: scripts/clouds/csplus_1km_test.py; data results/clouds/csplus/s2_1km/.
+:::
+
 # Summary
 
 - Clear footprints are a **morning** phenomenon: they peak at 08–10 LST and drop 2–5× by early afternoon; the dry-season southern Amazon dominates the yield
@@ -234,4 +284,11 @@ At 2–3 km nearly all land is covered. The cost is a somewhat higher error per 
 - Clear fraction falls steadily with footprint size; usable (QF = 0) forest windows: **4.3 % at ~2 km vs 1.6 % at ~7 km**
 - An instantaneous-ABI model gives calibrated P(pass) at 2–7 km (ECE 0.2–0.4 points, AUC ≈ 0.96) and transfers across years and from GOES-16 to GOES-19
 - Expected usable soundings per cell and hour: $\;n_u=P_{\mathrm{QF}=0}(\mathbf{x})\,n_{\mathrm{fp}}$, so 1° coverage at 09–14 LST rises from 16 % (7 km) to 35 % (2 km) at a one-look error of $\sigma_{1^\circ}\approx 0.1$–$0.3$ ppm
-- Single-sounding σ(SNR) now comes from full-physics 1D retrievals: XCO₂ 0.5–0.6 ppm (~7 km) and 1.3–1.5 ppm (~2 km) at 10 s. **Next:** correlated error and a scan schedule
+- Single-sounding σ(SNR) now comes from full-physics 1D retrievals: XCO₂ 0.5–0.6 ppm (~7 km) and 1.3–1.5 ppm (~2 km) at 10 s
+
+# Summary: timing, 1 km and GOES-19
+
+- A recent image is worth using: forest clear-sky skill lasts ~1 h (e-folding ~2 h); targeting from a 10-min image gains 43 % usable soundings, 9 % at 2 h. Image freshness matters, cloud motion does not
+- **1 km footprints:** ×1.4 (all land) to ×1.5 (forest) more clear scenes than ~2 km, confirmed on average by Sentinel-2 but not predictable cell by cell
+- GOES-19's mask calls fewer dark forest scenes clear (calibration and thresholds, not noise); models trained on both satellites stay calibrated
+- **Next:** simulated observations over the 2022–2025 record, correlated error and a scan schedule
