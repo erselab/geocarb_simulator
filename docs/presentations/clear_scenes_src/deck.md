@@ -277,6 +277,36 @@ beta: forest 0.08, all land 0.19 (footprints in a window are strongly but not fu
 Clear = < 0.2 % of ~50 m pixels with cs_cdf < 0.65. On dates with no clear 2 km tile, Sentinel-2 still finds 0.012 % of the area clear at 1 km. Script: scripts/clouds/csplus_1km_test.py; data results/clouds/csplus/s2_1km/.
 :::
 
+# Re-targeting gains most at 1 km in the wet season
+
+*Figure.* Gain in expected usable (QF = 0) soundings over a fixed schedule built from the same month of 2022, 2024 and 2025, when the 5 % of 1° forest boxes observed every 10 min are re-chosen from an image of the given age. January 2023 (wet): +58 % at ~7 km rising to +110 % at 1 km with a 10-min image, +29 % to +72 % at 1 h. July 2023 (dry): +17 to +26 %, about the same at every size. A 10-min image is within 1–4 points of perfect knowledge; a schedule tuned to the month itself gains only 0–5 %.
+
+![](P/targeting_resolution_forest_1deg_k5.png)
+
+::: notes
+Sizes: window models for 12 / 4 / 2 / 1 OCO-3 footprints (~6.5 / 3.7 / 2.6 / 1.9 km) plus the 1 km extrapolation (a lower bound in the cloudiest regions). Yield = box-mean P(QF=0) x land area / footprint area. Re-target score = climatology + rho (image anomaly), rho fitted on the other days of the month. "Perfect knowledge" is the model P at observation time, not real clouds, so it caps the gain at the model's skill. All land: +46 to +53 % (wet) and +25 to +37 % (dry) at 10 min. 0.25 deg boxes and 20 % of boxes give the same pattern (plots/clouds/targeting_resolution_*). Earlier 43 % (previous slide) averages four seasons against the all-year climatology. Script: scripts/clouds/cloud_targeting_resolution.py.
+:::
+
+# Where re-targeting sends the instrument: forest, 1 km
+
+*Figure.* Expected clear 1 km soundings per day in each 1° forest box under the climatology schedule (left) and the change when boxes are re-chosen from a 10-min-old (middle) or 1-h-old (right) image. Wet season: the fixed schedule returns to the northern forest edge every day; re-targeting spreads across the whole basin, chasing short clear spells in the western Amazon and the southern edge (×2.1 in total). Dry season: both work the clear southern arc; re-targeting moves within it and adds 17 %.
+
+![](P/targeting_resolution_map_forest_1km_k5.png)
+
+::: notes
+Totals per day: wet 1.94 M (climatology) -> 4.07 M (10 min) / 3.34 M (1 h); dry 8.61 M -> 10.1 M / 9.46 M. Same maps at 7 km: plots/clouds/targeting_resolution_map_forest_7km_k5.png (wet 10.8 k -> 17.1 k per day). Absolute counts assume each chosen box is fully scanned every 10 min; compare sizes and policies, not the totals themselves.
+:::
+
+# Where re-targeting sends the instrument: all land, 1 km
+
+*Figure.* As before, choosing among all land boxes. In January the fixed schedule favours the dry Andean coast and northern Venezuela; re-targeting moves effort to clear spells over the Pampas, Paraguay and the Llanos (+46 %, +38 % with a 1-h image). In July it shifts from the cloud-free centre of the Cerrado to its edges, Bolivia and the east coast (+25 %, +19 %). Gains on land outside the forest come from catching passing weather, not from finding rare clear scenes.
+
+![](P/targeting_resolution_map_all_1km_k5.png)
+
+::: notes
+Totals per day: wet 25.1 M -> 36.6 M (10 min) / 34.7 M (1 h); dry 31.9 M -> 39.8 M / 38.1 M. 7 km maps: plots/clouds/targeting_resolution_map_all_7km_k5.png.
+:::
+
 # Summary
 
 - Clear footprints are a **morning** phenomenon: they peak at 08–10 LST and drop 2–5× by early afternoon; the dry-season southern Amazon dominates the yield
@@ -289,6 +319,7 @@ Clear = < 0.2 % of ~50 m pixels with cs_cdf < 0.65. On dates with no clear 2 km 
 # Summary: timing, 1 km and GOES-19
 
 - A recent image is worth using: forest clear-sky skill lasts ~1 h (e-folding ~2 h); targeting from a 10-min image gains 43 % usable soundings, 9 % at 2 h. Image freshness matters, cloud motion does not
+- Re-targeting gains most where clear scenes are rarest: wet-season forest **+58 % at 7 km, +110 % at 1 km**; dry season ~+20 % at every size
 - **1 km footprints:** ×1.4 (all land) to ×1.5 (forest) more clear scenes than ~2 km, confirmed on average by Sentinel-2 but not predictable cell by cell
 - GOES-19's mask calls fewer dark forest scenes clear (calibration and thresholds, not noise); models trained on both satellites stay calibrated
 - **Next:** simulated observations over the 2022–2025 record, correlated error and a scan schedule

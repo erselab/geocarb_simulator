@@ -236,6 +236,114 @@ def plot(df, a):
                 print(f"wrote {pf}")
 
 
+def maps(a):
+    """Where the extra soundings come from: per-box clear soundings per day under the climatology schedule and the
+    change from re-targeting (nowcast) at the given leads. 1 deg boxes; K = kfrac of the available boxes."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import cartopy.crs as ccrs
+    import cartopy.feature as cfeature
+    from matplotlib.colors import LogNorm, TwoSlopeNorm
+    lat, lon, land, ebf = cp.grid()
+    sc, fac = "1", SC["1"]
+    g = cp.scale_grids(lat, lon, land, ebf)[sc]
+    la = np.broadcast_to(CELL_KM2(lat)[:, None], land.shape) * land
+    n1, n2 = len(lat) // fac, len(lon) // fac
+    barea = la[: n1 * fac, : n2 * fac].reshape(n1, fac, n2, fac).sum((1, 3)).ravel()
+    leads = [int(x) for x in a.leads.split(",")]
+    months = a.months.split(",")
+    lab = {"2023-01": "January 2023 (wet)", "2023-07": "July 2023 (dry)"}
+    ext = [g["lon"][0] - 0.5, g["lon"][-1] + 0.5, g["lat"][0] - 0.5, g["lat"][-1] + 0.5]
+    if g["lat"][0] > g["lat"][-1]:
+        ext[2], ext[3] = ext[3], ext[2]
+    rows = []
+    for reg in a.regions.split(","):
+        rm = (g["land"] & ((g["ebf"] >= 70) if reg == "forest" else True)).ravel()
+        for s in a.sizes.split(","):
+            res = {}
+            for month in months:
+                B = np.load(os.path.join(OUT, f"boxes10_{month}.npz"))
+                Ce = np.load(os.path.join(OUT, f"climext_{month[5:7]}.npz"))
+                X = B[f"{s}__{sc}"].astype(np.float32).reshape(len(B["days"]), 90, -1)[:, :, rm]
+                ce = to10(Ce[f"{s}__{sc}"]).reshape(90, -1)[:, rm]
+                nsound = barea[rm] / AREA[s]
+                nd = X.shape[0]
+                acc = {"clim": np.zeros(rm.sum())} | {L: np.zeros(rm.sum()) for L in leads}
+                for L in leads:
+                    lag = L // 10
+                    an = X - ce[None]
+                    a0, a1 = an[:, :-lag], an[:, lag:]
+                    ok = np.isfinite(a0) & np.isfinite(a1)
+                    s01 = np.where(ok, a0 * a1, 0).sum((1, 2))
+                    s00 = np.where(ok, a0 * a0, 0).sum((1, 2))
+                    for d in range(nd):
+                        rho = (s01.sum() - s01[d]) / (s00.sum() - s00[d])
+                        for t in range(lag, 90):
+                            v = X[d, t]
+                            avail = np.isfinite(v) & np.isfinite(ce[t])
+                            if avail.sum() < 10:
+                                continue
+                            prev = X[d, t - lag]
+                            fc = np.where(np.isfinite(prev), ce[t] + rho * (prev - ce[t - lag]), ce[t])
+                            K = max(1, int(round(a.kfrac * avail.sum())))
+                            y = v * nsound
+                            ii = topk(fc, K, avail)
+                            np.add.at(acc[L], ii, y[ii])
+                            if L == leads[0]:
+                                ii = topk(ce[t], K, avail)
+                                np.add.at(acc["clim"], ii, y[ii])
+                res[month] = {k: v / nd for k, v in acc.items()}
+                for L in leads:
+                    rows.append(dict(month=month, region=reg, size=s, lead_min=L, clim=res[month]["clim"].sum(),
+                                     retarget=res[month][L].sum()))
+                print(f"  map {reg} {s} {month} done", flush=True)
+            fig, axs = plt.subplots(len(months), 1 + len(leads), figsize=(3.9 * (1 + len(leads)), (3.05 if reg == "forest" else 3.7) * len(months)),
+                                    subplot_kw=dict(projection=ccrs.PlateCarree()), squeeze=False,
+                                    layout="constrained")
+            full = lambda v: np.where(rm, np.nan, np.nan).astype(float)  # noqa: E731
+            for i, m in enumerate(months):
+                r = res[m]
+                c = full(0); c[rm] = r["clim"]
+                vmax = np.nanpercentile(np.r_[[res[mm]["clim"] for mm in months]], 99.5)
+                pos = [x for mm in months for x in res[mm]["clim"] if x > 0]
+                vmin = max(np.percentile(pos, 5), vmax * 1e-3) if pos else vmax * 1e-3
+                dmax = np.nanpercentile(np.abs(np.r_[[r[L] - r["clim"] for L in leads]]), 99.5)  # per row
+                for j in range(1 + len(leads)):
+                    ax = axs[i, j]
+                    ax.set_extent([-83, -33, -26, 13] if reg == "forest" else [-85, -30, -35, 20], ccrs.PlateCarree())
+                    ax.coastlines("50m", lw=0.5, color="0.3")
+                    ax.add_feature(cfeature.BORDERS, lw=0.3, edgecolor="0.5")
+                    if j == 0:
+                        cc = np.where(c > 0, c, np.nan).reshape(len(g["lat"]), len(g["lon"]))
+                        im = ax.imshow(cc, extent=ext, origin="upper" if g["lat"][0] > g["lat"][-1] else "lower",
+                                       cmap="viridis", norm=LogNorm(vmin, vmax), transform=ccrs.PlateCarree())
+                        ttl = f"climatology schedule\n{r['clim'].sum():.3g} clear soundings/day"
+                        cb = "per day"
+                    else:
+                        L = leads[j - 1]
+                        dd = full(0); dd[rm] = r[L] - r["clim"]
+                        dd = np.where(np.isfinite(dd) & (dd != 0), dd, np.nan).reshape(len(g["lat"]), len(g["lon"]))
+                        im = ax.imshow(dd, extent=ext, origin="upper" if g["lat"][0] > g["lat"][-1] else "lower",
+                                       cmap="RdBu", norm=TwoSlopeNorm(0, -dmax, dmax), transform=ccrs.PlateCarree())
+                        ttl = (f"re-target, image {L} min old: change\n"
+                               f"{100 * (r[L].sum() / r['clim'].sum() - 1):+.0f}% ({r[L].sum():.3g}/day)")
+                        cb = "change per day"
+                    ax.set_title(ttl, fontsize=9)
+                    plt.colorbar(im, ax=ax, shrink=0.85, pad=0.02, label=cb)
+                axs[i, 0].text(-0.04, 0.5, lab.get(m, m), transform=axs[i, 0].transAxes, rotation=90,
+                               va="center", ha="right", fontsize=11)
+            rn = "forest boxes only" if reg == "forest" else "all land boxes"
+            fig.suptitle(f"{s.replace('km', ' km')} footprints: observing {int(100 * a.kfrac)}% of 1° {rn} every 10 min")
+            pf = os.path.join(cp.REPO, "plots/clouds", f"targeting_resolution_map_{reg}_{s}_k{int(100 * a.kfrac)}.png")
+            fig.savefig(pf, dpi=150)
+            plt.close(fig)
+            print(f"wrote {pf}", flush=True)
+    import pandas as pd
+    pd.DataFrame(rows).to_csv(os.path.join(OUT, f"targeting_resolution_map_totals_k{int(100 * a.kfrac)}.csv"),
+                              index=False)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -250,10 +358,17 @@ def main():
     p.add_argument("--kfrac", default="0.05,0.2")
     p.add_argument("--regions", default="all,forest")
     p.add_argument("--out", default=None)
+    p = sp.add_parser("map")
+    p.add_argument("--months", default="2023-01,2023-07")
+    p.add_argument("--leads", default="10,60")
+    p.add_argument("--kfrac", type=float, default=0.05)
+    p.add_argument("--sizes", default="7km,1km")
+    p.add_argument("--regions", default="forest,all")
+    p.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.out:
         globals()["OUT"] = a.out
-    {"prep": prep, "sim": sim}[a.cmd](a)
+    {"prep": prep, "sim": sim, "map": maps}[a.cmd](a)
 
 
 if __name__ == "__main__":
